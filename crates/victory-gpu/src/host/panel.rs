@@ -19,19 +19,15 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F3, VK_F7, VK_F8};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use super::font::{colours, glyph};
+use super::font::{cell_px, colours, display_width, draw_text_line, fill_black, rim_px};
 use super::{Host, HostList, transition};
 
 /// How often the numbers change.
 const EVERY: Duration = Duration::from_millis(500);
 
-/// A character's dots, and with the space beside and below it.
-const GLYPH: (u32, u32) = (5, 7);
-const CELL: (u32, u32) = (6, 9);
-/// Characters in a line, lines, and the box's rim in dots.
-const COLUMNS: u32 = 40;
-const LINES: u32 = 13;
-const RIM: u32 = 3;
+/// Characters in a line and lines in the stats panel.
+const COLUMNS: u32 = 44;
+const LINES: u32 = 14;
 
 /// Graphs under the text (FPS, the game's CPU, its memory, the card's
 /// memory): each [`GRAPH`] dots high with [`GRAPH_GAP`] below, one sample a
@@ -39,7 +35,7 @@ const RIM: u32 = 3;
 const GRAPHS: u32 = 4;
 const GRAPH: u32 = 16;
 const GRAPH_GAP: u32 = 3;
-const HISTORY: usize = (COLUMNS * CELL.0) as usize;
+const HISTORY: usize = 240;
 
 /// The texts are put into one of these in turn: the card reads the others,
 /// at most half a second old.
@@ -121,11 +117,13 @@ pub(super) struct Shape {
 /// The numbers panel's box.
 const PANEL: Shape = Shape { columns: COLUMNS, lines: LINES, graphs: GRAPHS };
 
-/// The box's size in pixels, a dot being `scale` of them each way.
+/// The box's size in pixels.
 const fn size(shape: Shape, scale: u32) -> (u32, u32) {
+    let (cw, ch) = cell_px(scale);
+    let rim = rim_px(scale);
     (
-        (shape.columns * CELL.0 + 2 * RIM) * scale,
-        (shape.lines * CELL.1 + shape.graphs * (GRAPH + GRAPH_GAP) + 2 * RIM) * scale,
+        shape.columns * cw + 2 * rim,
+        shape.lines * ch + shape.graphs * (GRAPH + GRAPH_GAP) * scale + 2 * rim,
     )
 }
 
@@ -135,30 +133,12 @@ fn scale(height: u32) -> u32 {
     (height / 540).max(1)
 }
 
-/// Whether a dot of the picture of `lines` and `graphs` is white.
-fn lit(lines: &[String], graphs: &[Vec<f32>], shape: Shape, x: u32, y: u32) -> bool {
-    let (Some(x), Some(y)) = (x.checked_sub(RIM), y.checked_sub(RIM)) else {
-        return false;
-    };
-    if let Some(below) = y.checked_sub(shape.lines * CELL.1) {
-        return graph_lit(graphs, shape, x, below);
-    }
-    if x % CELL.0 >= GLYPH.0 || y % CELL.1 >= GLYPH.1 || x / CELL.0 >= shape.columns {
-        return false;
-    }
-    let Some(&c) = lines.get((y / CELL.1) as usize).and_then(|l| l.as_bytes().get((x / CELL.0) as usize)) else {
-        return false;
-    };
-    (glyph(c.to_ascii_uppercase())[(y % CELL.1) as usize] >> (GLYPH.0 - 1 - x % CELL.0)) & 1 != 0
-}
-
-/// Whether a dot `below` the lines, `x` across, is white: a bar as high as
+/// Whether a dot `below` the lines, `x` across (`0..graph_cols`), is white: a bar as high as
 /// the sample in its column (0 to 1 of the graph's scale), and a dotted line
 /// at the bottom of each graph.
-fn graph_lit(graphs: &[Vec<f32>], shape: Shape, x: u32, below: u32) -> bool {
+fn graph_lit(graphs: &[Vec<f32>], shape: Shape, graph_cols: u32, x: u32, below: u32) -> bool {
     let (i, within) = ((below / (GRAPH + GRAPH_GAP)) as usize, below % (GRAPH + GRAPH_GAP));
-    let width = shape.columns * CELL.0;
-    if i >= shape.graphs as usize || within >= GRAPH || x >= width {
+    if i >= shape.graphs as usize || within >= GRAPH || x >= graph_cols {
         return false;
     }
     if within == GRAPH - 1 {
@@ -168,7 +148,7 @@ fn graph_lit(graphs: &[Vec<f32>], shape: Shape, x: u32, below: u32) -> bool {
         return false;
     };
     // The newest on the right.
-    let back = (width - 1 - x) as usize;
+    let back = (graph_cols - 1 - x) as usize;
     let Some(&value) = samples.len().checked_sub(1 + back).and_then(|k| samples.get(k)) else {
         return false;
     };
@@ -177,21 +157,38 @@ fn graph_lit(graphs: &[Vec<f32>], shape: Shape, x: u32, below: u32) -> bool {
 }
 
 /// The box as rows of `pitch` bytes.
-fn painted(lines: &[String], graphs: &[Vec<f32>], shape: Shape, scale: u32, colours: [&[u8]; 2], pitch: usize) -> Vec<u8> {
+fn painted(lines: &[String], graphs: &[Vec<f32>], shape: Shape, scale: u32, format: DXGI_FORMAT, pitch: usize) -> Vec<u8> {
     let (width, height) = size(shape, scale);
-    let bytes = colours[0].len();
-    let mut out = vec![0; pitch * height as usize];
-    for y in 0..height / scale {
-        let top = pitch * (y * scale) as usize;
-        for x in 0..width / scale {
-            let colour = colours[usize::from(lit(lines, graphs, shape, x, y))];
-            for i in 0..scale {
-                let at = top + (x * scale + i) as usize * bytes;
-                out[at..at + bytes].copy_from_slice(colour);
+    let (cw, ch) = cell_px(scale);
+    let rim = rim_px(scale);
+    let mut out = fill_black(format, pitch, width, height);
+    for (row, line) in lines.iter().take(shape.lines as usize).enumerate() {
+        draw_text_line(&mut out, pitch, format, rim, rim + row as u32 * ch, shape.columns, scale, line, false);
+    }
+    if shape.graphs > 0 && let Some(colours) = colours(format) {
+        let white = colours[1];
+        let bytes = white.len();
+        let top_px = rim + shape.lines * ch;
+        let graph_w_px = shape.columns * cw;
+        let graph_cols = (graph_w_px / scale).max(1);
+        let graph_h_dots = shape.graphs * (GRAPH + GRAPH_GAP);
+        for gy in 0..graph_h_dots {
+            let row_top = top_px + gy * scale;
+            for gx in 0..graph_cols {
+                if !graph_lit(graphs, shape, graph_cols, gx, gy) {
+                    continue;
+                }
+                for dy in 0..scale {
+                    let row_off = (row_top + dy) as usize * pitch;
+                    for dx in 0..scale {
+                        let px_x = rim + gx * scale + dx;
+                        if px_x < rim + graph_w_px {
+                            let at = row_off + px_x as usize * bytes;
+                            out[at..at + bytes].copy_from_slice(white);
+                        }
+                    }
+                }
             }
-        }
-        for i in 1..scale as usize {
-            out.copy_within(top..top + pitch, top + i * pitch);
         }
     }
     out
@@ -304,34 +301,44 @@ struct Pc {
 fn pc_lines(pc: Pc) -> [String; 2] {
     let gb = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
     [
-        format!("CPU GAME {:.0}%  PC {:.0}%", pc.cpu_game, pc.cpu_pc),
-        format!("FREE RAM {:.1}/{:.0} GB  COMMIT LEFT {:.1}", gb(pc.free), gb(pc.total), gb(pc.commit_left)),
+        format!("CPU 游戏 {:.0}%  整机 {:.0}%", pc.cpu_game, pc.cpu_pc),
+        format!("可用内存 {:.1}/{:.0} GB  剩余提交 {:.1}", gb(pc.free), gb(pc.total), gb(pc.commit_left)),
     ]
 }
 
 /// The line that names the graphs, top to bottom.
-const LEGEND: &str = "GRAPHS 2 MIN: FPS/60 CPU RAM/PC VRAM";
+const LEGEND: &str = "2分钟曲线: 帧率/60 CPU 内存占比 显存占比";
 
 /// Show the applied mode and, when the backend reports it, the last present count.
 fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> String {
     use crate::streamline::FramegenReading;
     match reading {
-        FramegenReading::Off => "FRAME GEN OFF".to_owned(),
-        FramegenReading::Dlss(None) => "FRAME GEN ON  WAITING FOR PRESENT".to_owned(),
+        FramegenReading::Off => "帧生成: 关闭".to_owned(),
+        FramegenReading::Dlss(None) => "帧生成: 已开启 (等待呈现)".to_owned(),
         FramegenReading::Dlss(Some(per)) => {
-            format!("FRAME GEN ON {per}X  SHOWN {:.1} FPS", fps * f64::from(per))
+            format!("帧生成: {per}X  实际显示 {:.1} FPS", fps * f64::from(per))
         }
-        FramegenReading::Fsr => "FSR 3 FRAME GEN ON  TARGET 2X".to_owned(),
+        FramegenReading::Fsr => "FSR 3 帧生成: 已开启 (目标 2X)".to_owned(),
     }
 }
 
 /// The upscaling line: DLSS's mode and preset, or that the title's own
 /// upscaling runs.
 fn upscaler(dlss: Option<(&str, Option<char>)>) -> String {
+    fn mode_zh(m: &str) -> &str {
+        match m.to_ascii_lowercase().as_str() {
+            "quality" => "质量",
+            "balanced" => "平衡",
+            "performance" => "性能",
+            "ultraperformance" | "ultra performance" => "超高性能",
+            "dlaa" => "DLAA 原生",
+            _ => m,
+        }
+    }
     match dlss {
-        Some((mode, Some(preset))) => format!("DLSS {mode}  PRESET {preset}").to_uppercase(),
-        Some((mode, None)) => format!("DLSS {mode}").to_uppercase(),
-        None => "DLSS OFF  THE TITLE UPSCALES".to_owned(),
+        Some((mode, Some(preset))) => format!("DLSS {}  预设 {}", mode_zh(mode), preset.to_ascii_uppercase()),
+        Some((mode, None)) => format!("DLSS {}", mode_zh(mode)),
+        None => "DLSS 关闭 (使用游戏自带超分)".to_owned(),
     }
 }
 
@@ -349,35 +356,35 @@ fn text(c: &[f64; COUNTERS], ms: f64, worst: f64, cost: f64, pc: Pc, output: (u3
         crate::console::Console::SeriesX => "SERIES X",
     };
     let dlss = crate::streamline::upscaled_lately();
-    let size = |[w, h]: [u32; 2]| format!("{w}X{h}");
+    let size = |[w, h]: [u32; 2]| format!("{w}x{h}");
     let picture = match dlss {
-        Some((_, scene, out, _)) => format!("SCENE {}  OUTPUT {}", size(scene), size(out)),
-        None => format!("OUTPUT {}", size([output.0, output.1])),
+        Some((_, scene, out, _)) => format!("渲染 {}  输出 {}", size(scene), size(out)),
+        None => format!("输出 {}", size([output.0, output.1])),
     };
     // Which ray tracing runs: the card's own (DXR, `VICTORY_HW_RT=1`), ours
     // in shaders (`VICTORY_BVH_BUILDER=1`), or none.
     let rays = if crate::hwrt::active() {
-        "RAY TRACING HARDWARE (DXR)"
+        "光线追踪: 硬件光追 (DXR)"
     } else if std::env::var_os("VICTORY_BVH_BUILDER").is_some_and(|v| v == "1") {
-        "RAY TRACING SOFTWARE"
+        "光线追踪: 软件光追"
     } else {
-        "RAY TRACING OFF"
+        "光线追踪: 关闭"
     };
     let [cpu, free] = pc_lines(pc);
     vec![
-        format!("FPS {fps:.1}  FRAME {ms:.1} MS  LONGEST {worst:.0}"),
-        format!("{console}  BUILD {}", env!("VICTORY_BUILD")).to_uppercase(),
+        format!("帧率 {fps:.1}  帧时 {ms:.1} ms  最长 {worst:.0}"),
+        format!("{console}  版本 {}", env!("VICTORY_BUILD")),
         picture,
         upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
         generated(fps, crate::streamline::framegen_reading()),
         rays.to_owned(),
-        format!("GPU BUSY {:.1} MS  WAITS FOR GPU {:.1}", ms - idle, c[3] / 1e3),
-        format!("DRAWS {:.0}  DROPPED {:.0}", c[10], c[8]),
-        format!("RAM {:.1} GB", gb(private)),
-        format!("VRAM {:.1}/{:.1} GB  SHARED {:.1}", gb(used), gb(budget), gb(shared)),
+        format!("GPU 忙碌 {:.1} ms  等待 GPU {:.1}", ms - idle, c[3] / 1e3),
+        format!("绘制次数 {:.0}  跳过 {:.0}", c[10], c[8]),
+        format!("进程内存 {:.1} GB", gb(private)),
+        format!("显存 {:.1}/{:.1} GB  共享 {:.1}", gb(used), gb(budget), gb(shared)),
         cpu,
         free,
-        format!("THIS PANEL {:.0} US A FRAME", cost),
+        format!("面板耗时 {:.0} us/帧", cost),
         LEGEND.to_owned(),
     ]
 }
@@ -430,8 +437,10 @@ impl Buffers {
     }
 
     fn write(&mut self, lines: &[String], graphs: &[Vec<f32>]) {
-        let Some(colours) = colours(self.format) else { return };
-        let picture = painted(lines, graphs, self.shape, self.scale, colours, self.pitch as usize);
+        if colours(self.format).is_none() {
+            return;
+        }
+        let picture = painted(lines, graphs, self.shape, self.scale, self.format, self.pitch as usize);
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: a mapped upload buffer of the picture's size, which the card read a second or more ago.
         unsafe { std::ptr::copy_nonoverlapping(picture.as_ptr(), self.uploads[self.turn].1, picture.len()) };
@@ -627,8 +636,8 @@ impl Panel {
 
 /// How long the start's notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(30);
-/// The longest notice line, in characters.
-const NOTICE_COLUMNS: u32 = 52;
+/// The longest notice line, in half-width columns.
+const NOTICE_COLUMNS: u32 = 56;
 
 /// What this card does for frame generation, said at the top of the picture
 /// for the first [`NOTICE_FOR`] of a run (`crate::streamline::notice`); in
@@ -651,9 +660,8 @@ impl Notice {
         if !start.is_empty() {
             start.push(String::new());
         }
-        let lines: Vec<String> =
-            start.into_iter().chain(warmup).chain(crate::streamline::notice()).map(|l| l.to_ascii_uppercase()).collect();
-        let columns = lines.iter().map(|l| l.len() as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
+        let lines: Vec<String> = start.into_iter().chain(warmup).chain(crate::streamline::notice()).collect();
+        let columns = lines.iter().map(|l| display_width(l) as u32).max().unwrap_or(0).min(NOTICE_COLUMNS);
         let shape = Shape { columns, lines: lines.len() as u32, graphs: 0 };
         Notice { done: lines.is_empty(), lines, shape, since: None, buffers: None, written: false }
     }
@@ -725,8 +733,8 @@ fn f2_pressed() -> bool {
 const FIRST_START_FOR: Duration = Duration::from_secs(60);
 /// What it says then, below the advice.
 const FIRST_START: [&str; 2] = [
-    "SHOWN FOR 1 MINUTE ON THE FIRST START OF A NEW BUILD, TO SAY WHAT",
-    "THE GAME IS DOING. KEEP IT ON: F2, OR F1 > WHAT LIMITS FPS (F2)",
+    "新版本首次启动将显示 1 分钟以说明当前运行瓶颈。",
+    "手动开关: 按 F2，或在 F1 菜单 > 帧率瓶颈提示 (F2) 中开启",
 ];
 
 /// Whether this is the first start of this build here: its mark
@@ -771,57 +779,57 @@ struct Sample {
 
 /// The explainer's lines for `s`: a headline, then each cause with what helps.
 fn advice(s: &Sample) -> Vec<String> {
-    let mut out = vec![format!("{:.0} FPS  ({:.1} MS PER FRAME)", s.fps, s.ms)];
+    let mut out = vec![format!("{:.0} FPS  (每帧 {:.1} ms)", s.fps, s.ms)];
     let mut add = |what: String, help: &str| {
         if out.len() + 2 <= ADVICE_LINES {
             out.push(what);
-            out.push(format!("  TRY: {help}"));
+            out.push(format!("  建议: {help}"));
         }
     };
     let capped = s.cap > 0.0 && s.fps >= s.cap * 0.95;
     let gpu = s.gpu_ms >= s.ms * 0.85 || s.wait_ms >= s.ms * 0.25;
     let gpu_help = if s.rays {
-        "TURN OFF RAY TRACING IN F1, OR PICK A LOWER DLSS MODE"
+        "在 F1 菜单关闭光线追踪，或选择更低档位的 DLSS 模式"
     } else if matches!(s.dlss, Some("quality" | "dlaa") | None) {
-        "SET DLSS TO BALANCED OR PERFORMANCE IN F1"
+        "在 F1 菜单将 DLSS 设为平衡或性能模式"
     } else if s.framegen < 2 {
-        "TURN ON FRAME GENERATION IN F1"
+        "在 F1 菜单开启帧生成"
     } else {
-        "PICK A LOWER DLSS MODE OR A SMALLER RESOLUTION"
+        "选择更低档位的 DLSS 模式或降低渲染分辨率"
     };
-    let gpu_line = |lead: &str| format!("{lead}: YOUR GPU IS FULLY BUSY ({:.0} OF EVERY {:.0} MS)", s.gpu_ms, s.ms);
+    let gpu_line = |lead: &str| format!("{lead}: 显卡满载 (每 {:.0} ms 中 GPU 耗时 {:.0} ms)", s.ms, s.gpu_ms);
     if s.making > 0 {
         // The processor is making them: what it says of the CPU then is the compiling.
         add(
-            format!("LIMIT: {} SHADERS STILL COMPILING (STUTTER, MISSING OBJECTS)", s.making),
-            "WAIT, IT CLEARS BY ITSELF. RUN THE PRELOAD BEFORE PLAYING",
+            format!("瓶颈: 正在编译 {} 个着色器 (可能出现卡顿或物体缺失)", s.making),
+            "请稍候片刻即可恢复，或游玩前先执行着色器预加载",
         );
         if gpu {
-            add(gpu_line("ALSO"), gpu_help);
+            add(gpu_line("同时"), gpu_help);
         }
     } else if capped {
-        add(format!("LIMIT: THE FRAME RATE CAP ({:.0} FPS)", s.cap), "RAISE FRAME RATE CAP IN F1");
+        add(format!("瓶颈: 受帧率上限限制 ({:.0} FPS)", s.cap), "在 F1 菜单中调高帧率上限");
     } else if gpu {
-        add(gpu_line("LIMIT"), gpu_help);
+        add(gpu_line("瓶颈"), gpu_help);
     } else {
         let help = if s.framegen < 2 {
-            "TURN ON FRAME GENERATION IN F1. LOWER GRAPHICS WILL NOT HELP"
+            "在 F1 菜单开启帧生成 (降低画质无法缓解 CPU 瓶颈)"
         } else {
-            "CLOSE BACKGROUND APPS. LOWER GRAPHICS WILL NOT HELP"
+            "关闭后台程序 (降低画质无法缓解 CPU 瓶颈)"
         };
         let idle = (s.ms - s.gpu_ms).max(0.0);
-        add(format!("LIMIT: YOUR CPU (THE GPU WAITS {idle:.0} OF EVERY {:.0} MS)", s.ms), help);
+        add(format!("瓶颈: CPU 受限 (每 {:.0} ms 中 GPU 空闲等待 {idle:.0} ms)", s.ms), help);
     }
     if s.budget > 0.0 && s.vram >= s.budget * 0.97 {
         add(
-            format!("ALSO: VIDEO MEMORY IS FULL ({:.1} OF {:.1} GB)", s.vram, s.budget),
-            "A LOWER DLSS MODE, OR CLOSE APPS THAT USE THE GPU",
+            format!("同时: 显存已满 ({:.1} / {:.1} GB)", s.vram, s.budget),
+            "调低 DLSS 档位，或关闭其他占用显存的程序",
         );
     }
     if s.making == 0 && s.dropped >= 1.0 {
         add(
-            format!("NOTE: {:.0} DRAWS SKIPPED, THEIR SHADERS CANNOT BE CONVERTED YET", s.dropped),
-            "NOTHING ON YOUR SIDE. A LATER BUILD FIXES THESE",
+            format!("提示: 已跳过 {:.0} 次绘制 (部分着色器暂不支持转换)", s.dropped),
+            "无需操作，后续版本更新将会修复",
         );
     }
     out
@@ -996,14 +1004,14 @@ mod tests {
         shown().store(was, Ordering::Relaxed);
     }
 
-    /// Every character the lines use has its own picture, and no two look
-    /// alike.
+    /// Every character the fallback 5x7 font uses has its own picture, and no two look alike.
     #[test]
     fn characters_differ() {
+        use super::super::font::glyph;
         let used: Vec<u8> = (b'0'..=b'9').chain(b'A'..=b'Z').chain(*b"./- %:").collect();
         for (i, a) in used.iter().enumerate() {
             assert_ne!(glyph(*a), glyph(b'#'), "{} has a picture", *a as char);
-            assert!(glyph(*a).iter().all(|row| row >> GLYPH.0 == 0));
+            assert!(glyph(*a).iter().all(|row| row >> 5 == 0));
             for b in &used[i + 1..] {
                 assert_ne!(glyph(*a), glyph(*b), "{} {}", *a as char, *b as char);
             }
@@ -1014,43 +1022,40 @@ mod tests {
     #[test]
     fn generated_frames_are_told() {
         use crate::streamline::FramegenReading::*;
-        assert_eq!(generated(27.5, Off), "FRAME GEN OFF");
-        assert_eq!(generated(27.5, Dlss(None)), "FRAME GEN ON  WAITING FOR PRESENT");
-        assert_eq!(generated(27.5, Dlss(Some(0))), "FRAME GEN ON 0X  SHOWN 0.0 FPS");
-        assert_eq!(generated(27.5, Dlss(Some(1))), "FRAME GEN ON 1X  SHOWN 27.5 FPS");
-        assert_eq!(generated(27.5, Dlss(Some(2))), "FRAME GEN ON 2X  SHOWN 55.0 FPS");
-        assert_eq!(generated(27.5, Fsr), "FSR 3 FRAME GEN ON  TARGET 2X");
-        assert!(generated(999.9, Dlss(Some(6))).len() <= COLUMNS as usize);
+        assert_eq!(generated(27.5, Off), "帧生成: 关闭");
+        assert_eq!(generated(27.5, Dlss(None)), "帧生成: 已开启 (等待呈现)");
+        assert_eq!(generated(27.5, Dlss(Some(0))), "帧生成: 0X  实际显示 0.0 FPS");
+        assert_eq!(generated(27.5, Dlss(Some(1))), "帧生成: 1X  实际显示 27.5 FPS");
+        assert_eq!(generated(27.5, Dlss(Some(2))), "帧生成: 2X  实际显示 55.0 FPS");
+        assert_eq!(generated(27.5, Fsr), "FSR 3 帧生成: 已开启 (目标 2X)");
+        assert!(display_width(&generated(999.9, Dlss(Some(6)))) <= COLUMNS as usize);
     }
 
     /// The upscaling line names DLSS's mode and preset, and fits the box.
     #[test]
     fn the_upscaler_is_told() {
-        assert_eq!(upscaler(Some(("quality", Some('K')))), "DLSS QUALITY  PRESET K");
-        assert_eq!(upscaler(Some(("ultra performance", None))), "DLSS ULTRA PERFORMANCE");
-        assert_eq!(upscaler(None), "DLSS OFF  THE TITLE UPSCALES");
-        assert!(upscaler(Some(("ultra performance", Some('M')))).len() <= COLUMNS as usize);
+        assert_eq!(upscaler(Some(("quality", Some('K')))), "DLSS 质量  预设 K");
+        assert_eq!(upscaler(Some(("ultra performance", None))), "DLSS 超高性能");
+        assert_eq!(upscaler(None), "DLSS 关闭 (使用游戏自带超分)");
+        assert!(display_width(&upscaler(Some(("ultra performance", Some('M'))))) <= COLUMNS as usize);
     }
 
     #[test]
     fn a_box_is_painted() {
-        let lines = vec!["I".to_owned(), " i".to_owned()];
+        let lines = vec!["帧率 60".to_owned(), " 中文测试".to_owned()];
         for scale in [1, 2, 4] {
             let (width, height) = size(PANEL, scale);
             let pitch = (width * 4).next_multiple_of(256) as usize;
-            let colours = colours(DXGI_FORMAT_R10G10B10A2_UNORM).unwrap();
-            let picture = painted(&lines, &[], PANEL, scale, colours, pitch);
+            let format = DXGI_FORMAT_R10G10B10A2_UNORM;
+            let black = colours(format).unwrap()[0];
+            let picture = painted(&lines, &[], PANEL, scale, format, pitch);
             assert_eq!(picture.len(), pitch * height as usize);
             let at = |x: u32, y: u32| &picture[y as usize * pitch + x as usize * 4..][..4];
-            // The rim is black, the first letter's top row lit in its middle.
-            assert_eq!(at(0, 0), colours[0]);
-            assert_eq!(at((RIM + 2) * scale, RIM * scale), colours[1]);
-            assert_eq!(at((RIM + 2) * scale + scale - 1, RIM * scale + scale - 1), colours[1]);
-            assert_eq!(at(RIM * scale, RIM * scale), colours[0]);
-            // Small letters are shown as capitals, a line and a cell on.
-            assert_eq!(at((RIM + CELL.0 + 2) * scale, (RIM + CELL.1) * scale), colours[1]);
-            // Nothing past a line's end.
-            assert_eq!(at((RIM + CELL.0 * 2 + 2) * scale, (RIM + CELL.1) * scale), colours[0]);
+            // The rim is black.
+            assert_eq!(at(0, 0), black);
+            // Text pixels were actually painted (not all black).
+            let non_black = (0..height).any(|y| (0..width).any(|x| at(x, y) != black));
+            assert!(non_black, "scale {scale} painted no text pixels");
         }
     }
 
@@ -1058,30 +1063,29 @@ mod tests {
     /// a column with no sample yet is dark but for the dotted bottom line.
     #[test]
     fn graphs_are_bars_of_their_samples() {
-        let lines: Vec<String> = Vec::new();
         let graphs = vec![vec![0.0, 1.0], vec![0.5]];
-        let top = RIM + LINES * CELL.1;
-        let right = RIM + COLUMNS * CELL.0 - 1;
-        let at = |x: u32, y: u32| lit(&lines, &graphs, PANEL, x, y);
+        let cols = COLUMNS * cell_px(1).0;
+        let right = cols - 1;
+        let at = |x: u32, below: u32| graph_lit(&graphs, PANEL, cols, x, below);
         // First graph, newest sample 1.0: lit from its top down.
-        assert!(at(right, top));
-        assert!(at(right, top + GRAPH - 2));
+        assert!(at(right, 0));
+        assert!(at(right, GRAPH - 2));
         // The one before it, 0.0: dark above the bottom line.
-        assert!(!at(right - 1, top));
-        assert!(!at(right - 1, top + GRAPH - 2));
+        assert!(!at(right - 1, 0));
+        assert!(!at(right - 1, GRAPH - 2));
         // No sample further left: dark.
-        assert!(!at(right - 5, top + GRAPH - 2));
+        assert!(!at(right - 5, GRAPH - 2));
         // The bottom line is dotted.
-        assert_ne!(at(RIM, top + GRAPH - 1), at(RIM + 1, top + GRAPH - 1));
+        assert_ne!(at(0, GRAPH - 1), at(1, GRAPH - 1));
         // Second graph, 0.5: dark at its top, lit near its bottom.
-        let second = top + GRAPH + GRAPH_GAP;
+        let second = GRAPH + GRAPH_GAP;
         assert!(!at(right, second));
         assert!(at(right, second + GRAPH - 3));
         // The gap between graphs is dark.
-        assert!(!at(right, top + GRAPH));
+        assert!(!at(right, GRAPH));
         // The box holds the graphs.
         let (_, height) = size(PANEL, 1);
-        assert_eq!(height, top + GRAPHS * (GRAPH + GRAPH_GAP) + RIM);
+        assert_eq!(height, rim_px(1) * 2 + LINES * cell_px(1).1 + GRAPHS * (GRAPH + GRAPH_GAP));
     }
 
     /// CPU use in percent: the game's of all processors, the PC's of its
@@ -1101,7 +1105,7 @@ mod tests {
     fn the_pc_lines_fit() {
         let pc = Pc { cpu_game: 100.0, cpu_pc: 100.0, free: 127 << 30, total: 128 << 30, commit_left: 199 << 30 };
         for line in pc_lines(pc).iter().map(String::as_str).chain([LEGEND]) {
-            assert!(line.len() <= COLUMNS as usize, "{line}");
+            assert!(display_width(line) <= COLUMNS as usize, "{line}");
         }
     }
 
@@ -1128,23 +1132,22 @@ mod tests {
             ..Sample::default()
         };
         let lines = advice(&base);
-        assert!(lines[1].starts_with("LIMIT: YOUR GPU"), "{lines:?}");
-        assert!(lines[2].contains("TURN OFF RAY TRACING"), "{lines:?}");
+        assert!(lines[1].starts_with("瓶颈: 显卡满载"), "{lines:?}");
+        assert!(lines[2].contains("关闭光线追踪"), "{lines:?}");
         let cpu = advice(&Sample { gpu_ms: 20.0, ..base });
-        assert!(cpu[1].starts_with("LIMIT: YOUR CPU") && cpu[1].contains("WAITS 30"), "{cpu:?}");
+        assert!(cpu[1].starts_with("瓶颈: CPU 受限") && cpu[1].contains("等待 30"), "{cpu:?}");
         let busy = advice(&Sample { making: 40, dropped: 12.0, vram: 10.0, ..base });
-        assert!(busy[1].starts_with("LIMIT: 40 SHADERS") && busy[3].starts_with("ALSO: YOUR GPU") && busy[5].starts_with("ALSO: VIDEO MEMORY"), "{busy:?}");
+        assert!(busy[1].starts_with("瓶颈: 正在编译 40 个着色器") && busy[3].starts_with("同时: 显卡满载") && busy[5].starts_with("同时: 显存已满"), "{busy:?}");
         assert_eq!(busy.len(), ADVICE_LINES);
         let skipped = advice(&Sample { dropped: 47.0, ..base });
-        assert!(skipped[3].starts_with("NOTE: 47 DRAWS SKIPPED"), "{skipped:?}");
+        assert!(skipped[3].starts_with("提示: 已跳过 47 次绘制"), "{skipped:?}");
         let capped = advice(&Sample { fps: 60.0, ms: 16.7, cap: 60.0, ..base });
-        assert!(capped[1].contains("CAP"), "{capped:?}");
+        assert!(capped[1].contains("帧率上限"), "{capped:?}");
         let compiling = advice(&Sample { making: 247, gpu_ms: 39.0, ..base });
-        assert!(compiling[1].starts_with("LIMIT: 247 SHADERS") && !compiling.iter().any(|l| l.contains("CPU")), "{compiling:?}");
+        assert!(compiling[1].starts_with("瓶颈: 正在编译 247 个着色器") && !compiling.iter().any(|l| l.contains("CPU")), "{compiling:?}");
         let first = FIRST_START.map(str::to_owned);
         for line in lines.iter().chain(&cpu).chain(&busy).chain(&skipped).chain(&capped).chain(&compiling).chain(&first) {
-            assert!(line.len() <= ADVISOR.columns as usize, "{line}");
-            assert!(line.bytes().all(|b| b == b' ' || glyph(b) != glyph(b'~')), "{line}");
+            assert!(display_width(line) <= ADVISOR.columns as usize, "{line}");
         }
     }
 }

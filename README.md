@@ -1,3 +1,11 @@
+# VIctory on NVIDIA (中文版 / Chinese Edition)
+
+> **简体中文说明**：本仓库为 [trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA) 的简体中文汉化版，支持游戏内覆盖层（F1 设置菜单、F2 帧率瓶颈提示、F3 性能统计面板、启动提示）的 Windows GDI 中文渲染以及启动器/命令行全中文输出。
+> - 完整中文文档与使用说明请查看 **[README_CN.md](README_CN.md)**
+> - 直接下载编译好的中文版 `victory.exe` 请前往 **[Releases](https://github.com/Pasukalu/VIctory-NVIDIA-CN/releases/latest)**
+
+---
+
 # VIctory on NVIDIA
 
 > **Reporting a problem?** Please attach **both** logs from the run that went

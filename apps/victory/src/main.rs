@@ -174,13 +174,13 @@ pub(crate) fn match_d3d12_core() {
     match agility_version(&bytes) {
         Some(v) => {
             if v != 614 {
-                println!("{} is the D3D12 Agility SDK 1.{v}: asking Windows for that version.", core.display());
+                println!("{} 为 D3D12 Agility SDK 1.{v}: 正在向 Windows 请求该版本。", core.display());
             }
             D3D12SDKVersion.store(v, Relaxed);
         }
         None => {
             D3D12SDKVersion.store(os_runtime(), Relaxed);
-            println!("{} is not a D3D12 Agility SDK runtime Windows can use: Windows' own is used.", core.display());
+            println!("{} 不是 Windows 可用的 D3D12 Agility SDK 运行时: 将使用系统自带运行时。", core.display());
         }
     }
 }
@@ -316,9 +316,7 @@ fn check_d3d12_beside() {
     };
     WINDOWS_COPY_BESIDE.store(true, std::sync::atomic::Ordering::Relaxed);
     println!(
-        "{} is a copy of Windows' own Direct3D 12 ({}.{}.{}.{}): not used, Windows' own from System32 is. \
-         Loaded from there, an older one held the shader model at 6.5, and even this PC's own failed; \
-         it can be deleted.",
+        "检测到程序旁存在 Windows 自带 Direct3D 12 副本 {} ({}.{}.{}.{}): 已忽略并改用 System32 中的系统版本 (旧版会导致着色器模型卡在 6.5，建议删除该副本)。",
         beside.display(),
         v[0],
         v[1],
@@ -331,7 +329,7 @@ fn check_d3d12_beside() {
 #[command(
     name = "victory",
     version,
-    about = "Run an Xbox Series title natively on Windows"
+    about = "在 Windows 上原生运行 Xbox Series 游戏 (VIctory-NVIDIA 中文版)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -342,238 +340,189 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
-    /// Summarise one PE image: headers, sections, imports, TLS, build id.
+    /// 查看单个 PE 镜像摘要: 文件头、区段、导入表、TLS 与版本哈希。
     Inspect {
         file: PathBuf,
-        /// List every imported function.
+        /// 列出全部导入函数。
         #[arg(long)]
         imports: bool,
-        /// List every exported function.
+        /// 列出全部导出函数。
         #[arg(long)]
         exports: bool,
     },
-    /// Aggregate the imports of every PE image under the given paths and
-    /// show which ones our runtime covers. Defaults to the configured
-    /// game and test-title directories.
+    /// 汇总指定路径下所有 PE 镜像的导入函数，并检查运行时覆盖情况。
     Census {
         paths: Vec<PathBuf>,
-        /// Do not count host pass-through as covered.
+        /// 不将主机透传计入已覆盖。
         #[arg(long)]
         strict: bool,
-        /// List every missing `dll!function`, most used first.
+        /// 按引用次数降序列出缺失的 `dll!function`。
         #[arg(long)]
         missing: bool,
     },
-    /// List the `dll!export` pairs an import library describes.
+    /// 列出导入库中描述的 `dll!export` 导出项。
     LibExports {
         lib: PathBuf,
-        /// List every export, not just per-DLL counts.
+        /// 列出每一个导出项，而非仅按 DLL 计数。
         #[arg(long)]
         list: bool,
     },
-    /// Find shader containers in files or directories (also inside engine
-    /// archives, if uncompressed) and report their layout.
+    /// 查找文件或目录中的着色器容器并报告其布局。
     ShaderInfo {
         paths: Vec<PathBuf>,
-        /// Print one line per container found.
+        /// 为找到的每个容器打印一行信息。
         #[arg(long)]
         verbose: bool,
-        /// Also list the decoded native instructions (implies --verbose).
+        /// 同时列出反汇编后的原生指令 (自动开启 --verbose)。
         #[arg(long)]
         disasm: bool,
     },
-    /// Run every shader found (containers, SGD5 files) through the
-    /// translator and report what it cannot handle yet.
+    /// 将找到的所有着色器通过翻译器转换并报告尚未支持的部分。
     Translate {
         paths: Vec<PathBuf>,
-        /// Check emitted DXIL with dxil.dll's validator (`VICTORY_DXIL`,
-        /// else the newest Windows SDK's).
+        /// 使用 dxil.dll 校验器验证生成的 DXIL。
         #[arg(long)]
         validate: bool,
-        /// Also create a host D3D12 pipeline for each emitted shader.
+        /// 同时为每个生成的着色器创建主机 D3D12 管线。
         #[arg(long)]
         pipelines: bool,
-        /// Print one line per program and outcome.
+        /// 为每个程序和结果打印一行。
         #[arg(long)]
         list: bool,
-        /// Positive worker count (defaults to every logical core).
+        /// 并发线程数 (默认使用全部逻辑核心)。
         #[arg(long)]
         jobs: Option<NonZeroUsize>,
-        /// Warm the run's shader cache: a file of shader hashes (the 16
-        /// hex digits a run's log names a shader by, anywhere in a line);
-        /// the containers with those hashes are translated into the
-        /// cache and nothing else is done. Set `VICTORY_HOST_WAVE` and
-        /// `VICTORY_VIEW_LIMIT` to what the run's log says of the host.
+        /// 根据哈希列表预热着色器缓存。
         #[arg(long)]
         warm: Option<PathBuf>,
     },
-    /// Translate every shader found (as `translate` finds them) into the
-    /// shader cache, so that no run has to: a few minutes, once per change
-    /// of the translator.
+    /// 将所有着色器预先翻译并写入着色器缓存。
     Shaders {
         paths: Vec<PathBuf>,
-        /// Positive worker count (defaults to every logical core).
+        /// 并发线程数 (默认使用全部逻辑核心)。
         #[arg(long)]
         jobs: Option<NonZeroUsize>,
     },
-    /// Make the host pipelines of every pipeline the title ever created
-    /// (runs with `VICTORY_PIPELINE_BOOK=1` write them down), so that the
-    /// driver's cache on disk has them before a run needs one: once per change
-    /// of the translator or the driver. Goes on where it was stopped. One that
-    /// ended a process is left out (`warm-bad.txt`) until the translator, the
-    /// driver or the card changes; `VICTORY_WARM_BAD=0` tries those again too.
+    /// 为游戏曾创建的管线预先生成主机 D3D12 管线并写入驱动缓存。
     #[cfg(windows)]
     Warm {
-        /// Processes at once (default: two thirds of the logical cores).
+        /// 并发进程数 (默认为逻辑核心数的三分之二)。
         #[arg(long)]
         jobs: Option<usize>,
-        /// At most this many pipelines.
+        /// 最多处理的管线数量。
         #[arg(long)]
         limit: Option<usize>,
-        /// Those made before too, and those that ended a process.
+        /// 重新处理先前已生成或曾导致进程退出的管线。
         #[arg(long)]
         again: bool,
-        /// Only the pipelines earlier runs drew with.
+        /// 仅预热先前运行中实际使用过的管线。
         #[arg(long)]
         used: bool,
-        /// (What the processes it starts are given.)
+        /// (内部参数: 传递给子进程的管线列表。)
         #[arg(long, hide = true)]
         these: Option<String>,
     },
-    /// Preload: `shaders` and then `warm` over the title's folder, and the
-    /// pipelines a run makes while it loads stored in the pipeline library
-    /// the runs start with; what they say is shown as they go (the F1 menu's "PRELOAD SHADERS" has the
-    /// launcher do this before the title starts). A while, maybe long on
-    /// slower hardware; an update of the translator or the driver needs it
-    /// again. Stopped, it goes on where it was the next time.
+    /// 预加载着色器: 依次执行 `shaders` 与 `warm`，并将加载阶段所需管线写入管线库
+    /// (与 F1 菜单中的「预加载全部着色器」一致)。中断后下次可续传。
     #[cfg(windows)]
     Preload {
-        /// The title's folder (default: the configured game folder).
+        /// 游戏目录路径 (默认使用已配置的游戏目录)。
         paths: Vec<PathBuf>,
-        /// Threads and processes for each of its steps, to leave the rest of
-        /// the PC free (default: `VICTORY_PRELOAD_JOBS`, else each step's
-        /// own: every core to translate, two thirds of them to make).
+        /// 限制并发线程与进程数 (默认读取 `VICTORY_PRELOAD_JOBS`)。
         #[arg(long)]
         jobs: Option<usize>,
-        /// Only the pipelines earlier runs drew with. This is also the
-        /// default when an earlier run has written a used-pipeline list.
+        /// 仅预热先前运行中实际绘制过的管线。
         #[arg(long, conflicts_with = "all")]
         used: bool,
-        /// Warm every known pipeline, even when a used-pipeline list exists.
+        /// 预热全部已知管线，即使已存在使用记录。
         #[arg(long)]
         all: bool,
     },
-    /// Delete the shaders and pipelines made so far from the cache (the F1
-    /// menu's "CLEAR SHADER CACHE" has the launcher do this before the title
-    /// starts again). The translated title, settings, saves and logs stay;
-    /// shaders are made again as the game goes, or with `preload`.
+    /// 清理缓存中已生成的着色器与管线文件 (不影响设置、存档与日志)。
     #[cfg(windows)]
     ClearShaders,
-    /// Play: the title with this fork's settings, as a start with no
-    /// command at all does (a double click on the program beside the
-    /// title's `game_scarlett_master.exe`). F1 in the game is the settings
-    /// menu, F3 the stats panel.
+    /// 启动游戏: 使用本分支的默认优化配置启动游戏 (双击 victory.exe 默认执行此命令)。
+    /// 游戏中按 F1 打开中文设置菜单，F2 打开帧率瓶颈提示，F3 打开性能统计面板。
     #[cfg(windows)]
     Play(play::Play),
-    /// Fetch NVIDIA's DLSS and frame generation files from NVIDIA's GitHub
-    /// (about 70 MB) to where `play` looks for them.
+    /// 从 NVIDIA GitHub 下载 NVIDIA DLSS 与帧生成运行文件 (约 70 MB)。
     #[cfg(windows)]
     GetDlss,
-    /// Fetch AMD's FSR 3 frame generation files from AMD's GitHub (about
-    /// 30 MB) to where `play` looks for them: frame generation on cards
-    /// without DLSS frame generation.
+    /// 从 AMD GitHub 下载 AMD FSR 3 帧生成运行文件 (约 30 MB，供不支持 DLSS 帧生成的显卡使用)。
     #[cfg(windows)]
     GetFsr,
-    /// Fetch Microsoft's newer Direct3D 12 runtime (D3D12Core.dll, about
-    /// 22 MB from nuget.org) into `D3D12` beside this program: Windows 10,
-    /// whose own Direct3D 12 does not run the translated shaders. `play`
-    /// does it by itself where it is needed.
+    /// 从 nuget.org 下载微软新版 Direct3D 12 运行时 (D3D12Core.dll，约 22 MB，供 Windows 10 使用)。
     #[cfg(windows)]
     GetD3d12,
-    /// Fetch MFG Unlocker (someone else's mod, github.com/dashdogy/MFG-Unlocker,
-    /// about 5 MB): DLSS frame generation on RTX 20 and 30 cards, which NVIDIA
-    /// does not support. `play` loads it with F1's MFG UNLOCKER on, and fetches
-    /// it by itself then.
+    /// 下载第三方 MOD「MFG Unlocker」(约 5 MB)，可在 RTX 20/30 显卡上解锁 DLSS 帧生成。
     #[cfg(windows)]
     GetMfg,
-    /// Show the pads the game would read and, live, what each generic HID
-    /// pad (a no-name USB pad and the like) sends: its button numbers, for
-    /// `VICTORY_PAD_BUTTONS` in `victory-settings.txt`, its sticks and hat,
-    /// and the console pad's buttons they make.
+    /// 显示当前识别到的手柄，并实时输出通用 HID 手柄按键编号 (用于配置 VICTORY_PAD_BUTTONS)。
     #[cfg(windows)]
     Pads {
-        /// How long to watch, in seconds.
+        /// 监听时长 (秒)。
         #[arg(long, default_value_t = 60)]
         seconds: u64,
     },
-    /// Print the highest shader model the card the game runs on runs here
-    /// (`play` asks it in a process of its own).
+    /// 打印当前显卡支持的最高着色器模型 (供 play 启动前检测使用)。
     #[cfg(windows)]
     #[command(hide = true)]
     ShaderModel,
-    /// Prepare, map and bind a title executable; with --execute, run it.
+    /// 预处理、映射并绑定游戏可执行文件；加上 --execute 后实际启动运行。
     Run {
         exe: PathBuf,
-        /// What unimplemented imports do when called.
+        /// 调用未实现导入函数时的处理方式。
         #[arg(long, value_enum, default_value_t = Unimplemented::Trap)]
         unimplemented: Unimplemented,
-        /// Disable host pass-through (everything must be implemented by us).
+        /// 禁用主机透传 (所有导入必须由本层实现)。
         #[arg(long)]
         strict: bool,
-        /// Actually start the title. Without it, stop after binding.
+        /// 实际运行游戏。不加此参数则绑定完成后即停止。
         #[arg(long)]
         execute: bool,
-        /// The console model the title sees (device type, memory).
+        /// 模拟的主机型号 (决定设备类型与内存布局)。
         #[arg(long, value_enum, default_value_t = Console::SeriesX)]
         console: Console,
-        /// Arguments for the title, after `--` (it reads the whole command
-        /// line; a title that relaunches itself passes some).
+        /// 传递给游戏本体的命令行参数 (写在 `--` 之后)。
         #[arg(last = true)]
         title_args: Vec<String>,
     },
-    /// Run a captured frame's GPU work again (diagnostics builds; see
-    /// docs/replay.md).
+    /// 回放捕获帧的 GPU 指令 (仅 diagnostics 构建可用)。
     #[cfg(all(windows, feature = "diagnostics"))]
     Replay(replay::Replay),
-    /// Show the resolved configuration and check it.
+    /// 显示当前解析出的配置路径并校验合规性。
     Config,
-    /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
-    /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
-    /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
-    /// --device, the host device handed over and DLSS run three times on
-    /// stand-in textures; with --present too, three seconds of presents with
-    /// frame generation in a window of ours.
+    /// 在不启动游戏的情况下检测 NVIDIA Streamline、DLSS 及 DLSS 帧生成支持情况。
     #[cfg(windows)]
     UpscalerCheck {
-        /// Validate deterministic SR input/output and measure synchronized host latency.
+        /// 校验确定性超分输入/输出并测量同步延迟。
         #[arg(long, conflicts_with_all = ["present", "validate_framegen"])]
         validate: bool,
-        /// Strict initialized FG probe; checks SDK frame counts, not physical scanout.
+        /// 严格检测已初始化的帧生成 SDK 帧计数。
         #[arg(long, conflicts_with = "present")]
         validate_framegen: bool,
-        /// Feed actual SR output into the FG probe (static synthetic fixture).
+        /// 将实际超分输出送入帧生成检测流程。
         #[arg(long, requires = "validate_framegen")]
         combined: bool,
-        /// Exercise off/on, resize and swap-chain recreation in the FG probe.
+        /// 在帧生成检测中测试开关切换、窗口缩放与交换链重建。
         #[arg(long, requires = "validate_framegen")]
         lifecycle: bool,
-        /// Base presents per FG phase, including 10 warm-up frames.
+        /// 每个帧生成测试阶段的基础呈现帧数 (含 10 帧预热)。
         #[arg(long, default_value_t = 90, requires = "validate_framegen", value_parser = clap::value_parser!(u32).range(30..=18000))]
         frames: u32,
-        /// Seconds the FG probe keeps warming up for its window to be focused
-        /// (DLSS-G makes no frames otherwise; click the window if Windows keeps it behind).
+        /// 帧生成检测等待测试窗口获取焦点的秒数。
         #[arg(long, default_value_t = 20, requires = "validate_framegen", value_parser = clap::value_parser!(u32).range(0..=300))]
         focus_wait: u32,
-        /// Evaluation count for --validate (3 warm-up evaluations, then measurements).
+        /// --validate 的评估迭代次数。
         #[arg(long, default_value_t = 12, requires = "validate", value_parser = clap::value_parser!(u32).range(4..=48))]
         iterations: u32,
-        /// The output size, `<width>x<height>`.
+        /// 输出分辨率，格式为 `<宽>x<高>`。
         #[arg(long, default_value = "2560x1440")]
         output: String,
-        /// Make the host device and run DLSS on it.
+        /// 创建主机 D3D12 设备并试运行 DLSS。
         #[arg(long)]
         device: bool,
-        /// Present for three seconds with frame generation (with --device).
+        /// 在测试窗口中开启帧生成并呈现三秒 (需配合 --device)。
         #[arg(long)]
         present: bool,
     },
@@ -591,7 +540,24 @@ enum Console {
     SeriesS,
 }
 
+#[cfg(windows)]
+fn enable_utf8_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleOutputCP(wCodePageID: u32) -> i32;
+        fn SetConsoleCP(wCodePageID: u32) -> i32;
+    }
+    const CP_UTF8: u32 = 65001;
+    // SAFETY: plain console codepage calls; harmless when no console is attached.
+    unsafe {
+        SetConsoleOutputCP(CP_UTF8);
+        SetConsoleCP(CP_UTF8);
+    }
+}
+
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    enable_utf8_console();
     #[cfg(windows)]
     match_d3d12_core();
     #[cfg(windows)]
@@ -620,9 +586,8 @@ fn main() -> Result<()> {
         let preload = options.preload || std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1");
         let clear = std::env::var_os("VICTORY_CLEAR_SHADERS").is_some_and(|v| v == "1");
         let done = play::prepare(options).and_then(|ready| {
-            // Not clearing is said and the start goes on: the game makes what it finds missing.
             if clear && let Err(e) = play::clear_shaders() {
-                println!("The shader cache was not cleared: {e:#}. Starting the game.");
+                println!("清理着色器缓存失败: {e:#}。将继续启动游戏。");
             }
             // An explicit request also runs when the automatic preload already completed.
             if preload || ready.warmup_mark.is_some() {
@@ -639,7 +604,7 @@ fn main() -> Result<()> {
         if let Err(e) = &done
             && bare
         {
-            eprintln!("Error: {e:#}");
+            eprintln!("错误: {e:#}");
             play::hold_window();
         }
         return done;
@@ -701,20 +666,20 @@ fn main() -> Result<()> {
                 .or_else(|| std::env::var("VICTORY_PRELOAD_JOBS").ok()?.trim().parse().ok())
                 .filter(|&n| n > 0);
             if let Some(n) = jobs {
-                println!("Preloading on {n} threads at a time (VICTORY_PRELOAD_JOBS / --jobs).");
+                println!("正在使用 {n} 个并发线程执行预加载 (VICTORY_PRELOAD_JOBS / --jobs)。");
             }
             play::explain_preload();
             translate::precompile(paths, jobs)?;
             let recorded = warm::used_pipelines_recorded()?;
             let used = preload_used(used, all, recorded);
             println!(
-                "Pipeline warm-up: {}",
+                "管线预热模式: {}",
                 if used {
-                    "only pipelines used by earlier runs (--all warms every known pipeline)"
+                    "仅预热先前运行中实际使用过的管线 (使用 --all 可预热全部已知管线)"
                 } else if recorded {
-                    "every known pipeline (--all)"
+                    "预热全部已知管线 (--all)"
                 } else {
-                    "every known pipeline (no earlier run left a list of enough pipelines; --used skips the full warm-up)"
+                    "预热全部已知管线 (尚无足够的使用记录；使用 --used 可跳过完整预热)"
                 }
             );
             warm::run(jobs, None, false, used, None)?;
@@ -815,20 +780,20 @@ fn show_config() -> Result<()> {
     let cfg = victory_core::Config::load()?;
     let status = |p: &Option<PathBuf>| match p {
         Some(p) if p.exists() => format!("{}", p.display()),
-        Some(p) => format!("{}  (does not exist)", p.display()),
-        None => "(not set)".to_owned(),
+        Some(p) => format!("{}  (不存在)", p.display()),
+        None => "(未设置)".to_owned(),
     };
     println!(
-        "config file : {}",
+        "配置文件   : {}",
         cfg.source
             .as_ref()
-            .map_or("(none)".into(), |p| p.display().to_string())
+            .map_or("(无)".into(), |p| p.display().to_string())
     );
-    println!("game_dir    : {}", status(&cfg.game_dir));
-    println!("cache_dir   : {}", cfg.cache_dir.display());
-    println!("data_dir    : {}", cfg.data_dir.display());
+    println!("游戏目录   : {}", status(&cfg.game_dir));
+    println!("缓存目录   : {}", cfg.cache_dir.display());
+    println!("数据目录   : {}", cfg.data_dir.display());
     for t in &cfg.test_titles {
-        println!("test_title  : {}", status(&Some(t.clone())));
+        println!("测试目录   : {}", status(&Some(t.clone())));
     }
     report_policy_violations(
         cfg.game_dir

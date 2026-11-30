@@ -18,11 +18,11 @@ use windows::core::HRESULT;
 const E_NOTFOUND: HRESULT = HRESULT(0x8007_0490_u32 as i32);
 
 /// What the start says when there is no playback device: a few lines of at
-/// most 52 characters, in what the picture's font draws.
+/// most 56 half-width columns, in what the picture's font draws.
 pub const NO_OUTPUT_NOTICE: [&str; 3] = [
-    "NO AUDIO OUTPUT: THE GAME FREEZES WHEN LOADING",
-    "TURN ON A PLAYBACK DEVICE (EVEN A VIRTUAL ONE)",
-    "IN WINDOWS SOUND SETTINGS, THEN START AGAIN",
+    "未检测到音频输出设备: 游戏加载时可能会卡死",
+    "请在 Windows 声音设置中启用任意播放设备",
+    "(虚拟声卡也可)，然后重新启动游戏",
 ];
 
 /// `Some(true)` if Windows has a default playback device, `Some(false)` if
@@ -63,11 +63,8 @@ mod tests {
     #[test]
     fn notice_fits_the_picture() {
         for line in NO_OUTPUT_NOTICE {
-            assert!(line.len() <= 52, "{line}");
-            assert!(
-                line.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || " .,:()/-+".contains(c)),
-                "{line}"
-            );
+            let cols: usize = line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+            assert!(cols <= 56, "{line}");
         }
     }
 

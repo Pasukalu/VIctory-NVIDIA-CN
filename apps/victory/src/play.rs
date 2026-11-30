@@ -229,48 +229,36 @@ const S_SIZES: [(&str, &str); 4] = [("720", "quality"), ("626", "balanced"), ("5
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct Play {
-    /// The title's executable. Without it: `game_scarlett_master.exe` beside
-    /// this program, else in the current folder.
+    /// 游戏可执行文件路径。未指定时自动查找本程序旁或当前目录的 `game_scarlett_master.exe`。
     exe: Option<PathBuf>,
-    /// The Series S profile (1280x720 inside: faster, softer).
+    /// 使用 Xbox Series S 配置 (内部 1280x720，性能要求更低)。
     #[arg(long)]
     series_s: bool,
-    /// 1440: output and scene 2560x1440; 1080to1440: scene 1920x1080
-    /// upscaled by the title; 4k: the stock 3840x2160 output.
+    /// 分辨率预设: 1440 (2560x1440)、1080to1440 (1080p 渲染升至 1440p) 或 4k (原生 3840x2160)。
     #[arg(long, default_value = "1440", value_parser = RESOLUTIONS)]
     res: String,
-    /// DLSS in place of the title's upscaling (needs NVIDIA's files); dlaa is
-    /// quality on Series S, whose game stops at DLAA's scene size.
+    /// 使用 DLSS 替代游戏自带超分 (需 NVIDIA 运行文件)；Series S 下 dlaa 会自动回退为 quality。
     #[arg(long, default_value = "quality", value_parser = DLSS_MODES)]
     dlss: String,
-    /// DLSS frame generation on from the start: frames shown for each one
-    /// rendered, 2 to 6. Without it, it is off (see `--framegen-ready`).
+    /// 启动时即开启帧生成: 指定每渲染 1 帧输出的帧数 (2 到 6)。未指定则默认关闭。
     #[arg(long, value_parser = clap::value_parser!(u32).range(2..=6))]
     framegen: Option<u32>,
-    /// Frame generation made ready but off at the start, so that the F1 menu
-    /// switches it while playing. Not by default: ready but off, frames go
-    /// through Streamline's swap chain, which held an RTX 5070 Ti's first
-    /// playable part at 14 a second (20 without).
+    /// 启动时先初始化帧生成但保持关闭，以便在游戏内按 F1 实时开启。
     #[arg(long)]
     framegen_ready: bool,
-    /// (The default now; still taken.)
+    /// (现已为默认行为，保留以兼容旧命令。)
     #[arg(long)]
     no_framegen_ready: bool,
-    /// Which frame generation: auto (DLSS frame generation where the card has
-    /// it, RTX 40 and later, else AMD FSR 3), dlss, fsr, or experimental fsr4 (2X at most).
-    /// FSR 4 can use the SDK's PC FidelityFX upscaler. FSR 3
-    /// needs AMD's FidelityFX DLLs (`VICTORY_FIDELITYFX_DIR`, else a
-    /// `fidelityfx` folder beside this program) and DLSS on, on either console.
+    /// 帧生成后端: auto (RTX 40+ 用 DLSS，否则用 AMD FSR 3)、dlss、fsr 或实验性 fsr4。
     #[arg(long, default_value = "auto", value_parser = FG_TYPES)]
     fg_type: String,
-    /// Frames a second at most (30: the title's own rate; 1000: no cap).
+    /// 最高帧率上限 (30 为主机原版帧率，1000 表示不限帧率)。
     #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=1000))]
     fps: u32,
-    /// Add or override a switch, as often as needed: `--set VICTORY_X=1`.
+    /// 额外添加或覆盖环境变量开关，可多次指定: `--set VICTORY_X=1`。
     #[arg(long = "set", value_name = "NAME=VALUE")]
     more: Vec<String>,
-    /// Make every shader before the title starts (`victory preload`, as the
-    /// F1 menu's "PRELOAD SHADERS" does): a while, maybe long.
+    /// 启动游戏前先预加载全部着色器 (等同于 F1 菜单中的「预加载全部着色器」)。
     #[arg(long)]
     pub(crate) preload: bool,
 }
@@ -278,33 +266,22 @@ pub(crate) struct Play {
 /// What a preload is, said before it begins.
 pub(crate) fn explain_preload() {
     println!();
-    println!("Preloading shaders: every shader of the title is translated, then the pipelines the game");
-    println!("made in earlier runs are built, and those it needs while loading are stored where it loads");
-    println!("them from at the start, so it does not stop to make them while you play.");
-    println!("This takes a while, and possibly a long time, depending on your hardware (CPU above all).");
-    println!("What is done is kept: stopped (close this window), the next preload goes on from there.");
-    println!("A later update of this build, or a new graphics driver, may need a new preload.");
+    println!("正在预加载着色器: 将先翻译游戏的全部着色器，随后构建历史运行记录中的管线，");
+    println!("并将加载阶段所需的管线写入管线库，以避免游玩时实时编译导致卡顿。");
+    println!("该过程耗时取决于电脑配置 (尤其是 CPU 性能)，可能需要较长时间。");
+    println!("已完成进度会自动保留: 中途关闭窗口后，下次预加载会从断点继续。");
+    println!("后续更新本程序或显卡驱动后，可能需要重新执行一次预加载。");
     println!();
 }
 
-/// The cache's folders `clear_shaders` deletes: the translated shaders, and the
-/// pipelines made of them with what was written down of them (the pipeline
-/// book, the library, the warm-up's progress). The translated title (`images`)
-/// is left: it is not made of shaders, and making it again takes a while.
 const SHADER_FOLDERS: [&str; 2] = ["shaders", "pipelines"];
 
-/// The F1 menu's "CLEAR SHADER CACHE" (`VICTORY_CLEAR_SHADERS=1` at the start
-/// it asks for, #496) and `victory clear-shaders`: deletes what the title's
-/// shaders were made into so far, so the next start makes them again (as the
-/// game goes, or all at once with a preload). Settings, saves and logs are not
-/// in the cache and stay; the graphics driver's own copies are in its shader
-/// cache, which Windows' Disk Cleanup (DirectX Shader Cache) clears.
 pub(crate) fn clear_shaders() -> Result<()> {
     let cfg = victory_core::Config::load()?;
-    println!("Clearing the shader cache in {} ...", cfg.cache_dir.display());
+    println!("正在清理着色器缓存: {} ...", cfg.cache_dir.display());
     let freed = clear_shaders_in(&cfg.cache_dir)
-        .with_context(|| format!("clearing the shader cache in {} (is the game still running?)", cfg.cache_dir.display()))?;
-    println!("Shader cache cleared: {:.0} MB freed. Shaders are made again as you play, or all at once with a preload.", freed as f64 / 1e6);
+        .with_context(|| format!("清理 {} 中的着色器缓存失败 (游戏是否仍在运行？)", cfg.cache_dir.display()))?;
+    println!("着色器缓存已清理: 释放 {:.0} MB 空间。着色器将在游玩时重新生成，或可通过预加载一次性生成。", freed as f64 / 1e6);
     Ok(())
 }
 
@@ -360,13 +337,13 @@ fn finish_preload(done: std::io::Result<std::process::ExitStatus>, warmup_mark: 
                     std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(mark)
                 });
                 if let Err(e) = written {
-                    println!("Could not record the completed preload ({}): {e}", mark.display());
+                    println!("无法记录预加载完成标记 ({}): {e}", mark.display());
                 }
             }
-            println!("Shaders preloaded in {minutes:.1} min. Starting the game.");
+            println!("着色器预加载完成，用时 {minutes:.1} 分钟。正在启动游戏...");
         }
-        Ok(s) => println!("The preload stopped ({s}) after {minutes:.1} min; what it did is kept. Starting the game."),
-        Err(e) => println!("The preload did not start ({e}). Starting the game."),
+        Ok(s) => println!("着色器预加载在 {minutes:.1} 分钟后中断 ({s})，已完成进度已保留。正在启动游戏..."),
+        Err(e) => println!("未能启动着色器预加载 ({e})。正在启动游戏..."),
     }
 }
 
@@ -583,10 +560,10 @@ fn settings(o: &Play, menu: &[(String, String)], streamline: Option<&Path>) -> (
     if !dlss_on {
         let mut off = Vec::new();
         if fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
-            off.push("FRAME GEN OFF: DLSS IS OFF (FSR 3 NEEDS DLSS'S UPSCALING)");
+            off.push("帧生成已关闭: DLSS 未开启 (FSR 3 需要先开启 DLSS 超分)");
         }
         if series_s && s_res != "720" {
-            off.push("SERIES S PICTURE SET BACK TO 1280X720: OTHER SIZES NEED DLSS");
+            off.push("Series S 渲染分辨率已重置为 1280x720: 其他档位需要开启 DLSS");
         }
         if !off.is_empty() {
             set(NO_DLSS_NOTE, &off.join("\n"));
@@ -651,7 +628,7 @@ fn fetch(to: &Path) -> Result<()> {
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && has_streamline(&to.join("Streamline").join("bin").join("x64")),
-        "NVIDIA's files did not arrive (see above); the title runs without DLSS and frame generation"
+        "未能下载 NVIDIA 运行文件 (请查看上方输出)；游戏将在无 DLSS 与帧生成状态下启动"
     );
     Ok(())
 }
@@ -663,16 +640,11 @@ pub(crate) fn get_dlss() -> Result<()> {
     fetch(&to)
 }
 
-/// Asks once, at a start without NVIDIA's files, whether to fetch them.
-/// `picked`: DLSS was turned on in the F1 menu, which says they are fetched at
-/// the next start: they are, without asking, also after an earlier "no"
-/// (players who said no and later picked DLSS in F1 saw it turn off again at
-/// every start, #514).
 fn offer_dlss(picked: bool) {
     let Ok(to) = nvidia_home() else { return };
     if picked {
-        println!("DLSS was picked in the F1 menu: fetching NVIDIA's DLSS and frame generation files from");
-        println!("github.com/NVIDIA-RTX/Streamline (NVIDIA's own, under NVIDIA's licences; about 70 MB, once).");
+        println!("F1 菜单已选择开启 DLSS: 正在从 github.com/NVIDIA-RTX/Streamline 下载 NVIDIA DLSS 与帧生成文件");
+        println!("(NVIDIA 官方文件，受 NVIDIA 许可协议约束；约 70 MB，仅需下载一次)。");
         let _ = std::fs::remove_file(to.join("declined"));
         if let Err(e) = fetch(&to) {
             println!("{e:#}");
@@ -681,19 +653,19 @@ fn offer_dlss(picked: bool) {
     }
     let declined = to.join("declined");
     if declined.exists() || !std::io::stdin().is_terminal() {
-        println!("No NVIDIA files: running without DLSS and frame generation (`victory get-dlss` fetches them).");
+        println!("未找到 NVIDIA DLSS 文件: 将在无 DLSS 与帧生成状态下运行 (可运行 `victory get-dlss` 下载)。");
         return;
     }
-    println!("NVIDIA's DLSS and frame generation files are not on this PC yet. They are NVIDIA's own,");
-    println!("under NVIDIA's licences, and come from github.com/NVIDIA-RTX/Streamline (about 70 MB, once).");
-    print!("Download them now? [Y/n] ");
+    println!("本机尚未安装 NVIDIA DLSS 与帧生成运行文件。这些文件归 NVIDIA 所有，");
+    println!("受 NVIDIA 许可协议约束，将从 github.com/NVIDIA-RTX/Streamline 下载 (约 70 MB，仅需一次)。");
+    print!("是否立即下载？[Y/n] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
     if answer.trim().to_ascii_lowercase().starts_with('n') {
         let _ = std::fs::create_dir_all(&to);
         let _ = std::fs::write(&declined, "asked once; `victory get-dlss` fetches them\r\n");
-        println!("Not downloaded. `victory get-dlss` does it later; the title runs with its own upscaling.");
+        println!("已跳过下载。后续可运行 `victory get-dlss` 下载；本次将使用游戏自带超分。");
     } else if let Err(e) = fetch(&to) {
         println!("{e:#}");
     }
@@ -701,20 +673,20 @@ fn offer_dlss(picked: bool) {
 
 /// Runs the AMD fetcher: AMD's FSR 3 files from AMD's GitHub into `to`.
 fn fetch_fsr(to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
+    std::fs::create_dir_all(to).with_context(|| format!("创建目录 {} 失败", to.display()))?;
     let script = to.join("get-amd-fsr.ps1");
-    std::fs::write(&script, FETCH_FSR).with_context(|| format!("writing {}", script.display()))?;
+    std::fs::write(&script, FETCH_FSR).with_context(|| format!("写入 {} 失败", script.display()))?;
     let status = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .arg("-To")
         .arg(to)
         .status()
-        .context("starting Windows PowerShell")?;
+        .context("启动 Windows PowerShell 失败")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && has_fsr(to),
-        "AMD's files did not arrive (see above); the title runs without FSR 3 frame generation"
+        "未能下载 AMD FSR 3 文件 (请查看上方输出)；游戏将在无 FSR 3 帧生成状态下运行"
     );
     Ok(())
 }
@@ -731,25 +703,25 @@ fn offer_fsr(card: &str) {
     let Ok(to) = amd_home() else { return };
     let declined = to.join("declined");
     if declined.exists() || !std::io::stdin().is_terminal() {
-        println!("No AMD FSR 3 files: frame generation stays off on this card (`victory get-fsr` fetches them).");
+        println!("未找到 AMD FSR 3 文件: 当前显卡帧生成保持关闭 (可运行 `victory get-fsr` 下载)。");
         return;
     }
     if card.is_empty() {
-        println!("FSR 3 frame generation is chosen, and AMD's files for it are not on this PC yet.");
+        println!("已选择 FSR 3 帧生成，但本机尚未安装 AMD FSR 3 运行文件。");
     } else {
-        println!("This card ({card}) has no DLSS frame generation (it needs an RTX 40 or later), but AMD's");
-        println!("FSR 3 frame generation runs on it (2x). AMD's files for it are not on this PC yet.");
+        println!("当前显卡 ({card}) 不支持 NVIDIA DLSS 帧生成 (需 RTX 40 及以上)，但支持");
+        println!("AMD FSR 3 帧生成 (最高 2X)。本机尚未安装 AMD FSR 3 运行文件。");
     }
-    println!("They are AMD's own, under AMD's licence, and come from github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK");
-    println!("(about 30 MB, once).");
-    print!("Download them now? [Y/n] ");
+    println!("这些文件归 AMD 所有，受 AMD 许可协议约束，将从 github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK");
+    println!("下载 (约 30 MB，仅需一次)。");
+    print!("是否立即下载？[Y/n] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
     if answer.trim().to_ascii_lowercase().starts_with('n') {
         let _ = std::fs::create_dir_all(&to);
         let _ = std::fs::write(&declined, "asked once; `victory get-fsr` fetches them\r\n");
-        println!("Not downloaded. `victory get-fsr` does it later; the title runs without frame generation.");
+        println!("已跳过下载。后续可运行 `victory get-fsr` 下载；本次不开启帧生成。");
     } else if let Err(e) = fetch_fsr(&to) {
         println!("{e:#}");
     }
@@ -790,7 +762,7 @@ fn fetch_mfg(to: &Path) -> Result<()> {
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && to.join(MFG_DLL).is_file(),
-        "MFG Unlocker did not arrive (see above); the game runs without it"
+        "未能下载 MFG Unlocker (请查看上方输出)；游戏将在不加载该 MOD 的情况下运行"
     );
     Ok(())
 }
@@ -800,33 +772,29 @@ pub(crate) fn get_mfg() -> Result<()> {
     let to = mfg_home()?;
     let _ = std::fs::remove_file(to.join("declined"));
     fetch_mfg(&to)?;
-    println!("Turn it on in the game: F1, MFG UNLOCKER, ON (or `victory play --set VICTORY_MFG_UNLOCKER=1`).");
+    println!("请在游戏内按 F1 菜单将「MFG 解锁器 (RTX 20/30 MOD)」设为开启 (或使用 `--set VICTORY_MFG_UNLOCKER=1`)。");
     Ok(())
 }
 
-/// Asks once, on an RTX 20 or 30 card, whether to turn MFG Unlocker on. No is the default: it is
-/// someone else's mod, NVIDIA does not support what it does, and it was not tested here.
-/// `true`: turned on (saved in `menu_file`, as the F1 menu would).
 fn offer_mfg(card: &str, menu_file: &Path) -> bool {
     let Ok(to) = mfg_home() else { return false };
     let declined = to.join("declined");
     if declined.exists() || !std::io::stdin().is_terminal() {
         return false;
     }
-    println!("This card ({card}) runs DLSS, but NVIDIA's DLSS frame generation only on RTX 40 and later.");
-    println!("MFG Unlocker, someone else's mod (github.com/dashdogy/MFG-Unlocker, MIT licence, about 5 MB),");
-    println!("unlocks it on RTX 20 and 30 cards. NVIDIA does not support that, and it was not tested with");
-    println!("this game. On, it is downloaded now and loaded by victory.exe at every start with DLSS frame");
-    println!("generation on or ready; F1, MFG UNLOCKER turns it off again. Off, the game uses AMD's FSR 3");
-    println!("frame generation (2x) on this card.");
-    print!("Turn MFG Unlocker on? [y/N] ");
+    println!("当前显卡 ({card}) 支持 DLSS，但 NVIDIA 官方仅在 RTX 40 及以上支持 DLSS 帧生成。");
+    println!("第三方 MOD「MFG Unlocker」(github.com/dashdogy/MFG-Unlocker，MIT 协议，约 5 MB)");
+    println!("可在 RTX 20/30 显卡上解锁 DLSS 帧生成 (NVIDIA 官方不支持，且未全面测试)。");
+    println!("开启后将立即下载并在每次启用 DLSS 帧生成时加载；之后可在 F1 菜单中随时关闭。");
+    println!("保持关闭则会改用 AMD FSR 3 帧生成 (最高 2X)。");
+    print!("是否开启 MFG Unlocker？[y/N] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     let _ = std::io::stdin().read_line(&mut answer);
     let _ = std::fs::create_dir_all(&to);
     if !answer.trim().to_ascii_lowercase().starts_with('y') {
         let _ = std::fs::write(&declined, "asked once; F1, MFG UNLOCKER turns it on\r\n");
-        println!("Left off. F1, MFG UNLOCKER turns it on later.");
+        println!("已保持关闭。之后可随时在 F1 菜单中开启「MFG 解锁器」。");
         return false;
     }
     let mut text = std::fs::read_to_string(menu_file).unwrap_or_default();
@@ -835,7 +803,7 @@ fn offer_mfg(card: &str, menu_file: &Path) -> bool {
     }
     text.push_str("VICTORY_MFG_UNLOCKER=1\r\n");
     if let Err(e) = std::fs::write(menu_file, text) {
-        println!("Could not save the choice ({e}); on for this start only.");
+        println!("无法保存设置 ({e})，本次仅临时生效。");
     }
     true
 }
@@ -850,13 +818,11 @@ fn force_mfg(s: &mut std::collections::BTreeMap<String, String>) {
     }
 }
 
-/// With MFG Unlocker on: the DLL, fetched first where it is missing (no question: turning it on
-/// was the choice). `None`: not there (the reason said).
 fn mfg_dll() -> Option<PathBuf> {
     let to = mfg_home().ok()?;
     let dll = to.join(MFG_DLL);
     if !dll.is_file() {
-        println!("MFG UNLOCKER is on and not on this PC yet: downloading it.");
+        println!("已开启 MFG 解锁器但本机尚未下载，正在自动下载...");
         if let Err(e) = fetch_mfg(&to) {
             println!("{e:#}");
             return None;
@@ -865,28 +831,18 @@ fn mfg_dll() -> Option<PathBuf> {
     Some(dll)
 }
 
-/// Whether a start with these settings loads MFG Unlocker: on (F1, MFG UNLOCKER), with DLSS frame
-/// generation on or made ready (`VICTORY_FRAMEGEN=1`), the one thing it unlocks. Without that
-/// (off, AMD's FSR 3 picked, or no DLSS) it would only be someone else's hooks in the game's
-/// DirectX, for nothing: on an RTX 3060 with frame generation off, black and glitching textures
-/// went away once it was off (#955).
 fn mfg_loaded(s: &BTreeMap<String, String>) -> bool {
     let on = |k: &str| s.get(k).is_some_and(|v| v.trim() == "1");
     on("VICTORY_MFG_UNLOCKER") && on("VICTORY_FRAMEGEN")
 }
 
-/// Loads MFG Unlocker's DLL into this process, before the layer makes its device or loads
-/// Streamline: it wraps NVIDIA's frame generation from there, as it would loaded by Windows in
-/// place of `winmm.dll`. It writes its own logs and settings (`RTXMFG-...`) beside the program;
-/// Backspace opens its menu.
 fn load_mfg_dll(dll: &Path) {
     match victory_hle::streamline::load_mod("MFG Unlocker (F1, MFG UNLOCKER)", dll) {
-        Ok(()) => println!("MFG Unlocker loaded ({}). Backspace opens its menu.", dll.display()),
-        Err(code) => println!("MFG Unlocker did not load (Windows error {code}): running without it."),
+        Ok(()) => println!("已加载 MFG Unlocker ({})。按 Backspace 退格键可打开其菜单。", dll.display()),
+        Err(code) => println!("MFG Unlocker 加载失败 (Windows 错误码 {code}): 将在无此 MOD 状态下继续运行。"),
     }
 }
 
-/// Loads MFG Unlocker (`VICTORY_MFG_UNLOCKER_DLL`, set by [`prepare`] with the option on).
 pub(crate) fn load_mfg() {
     let Some(dll) = std::env::var_os("VICTORY_MFG_UNLOCKER_DLL").filter(|v| !v.is_empty()).map(PathBuf::from) else {
         return;
@@ -894,21 +850,14 @@ pub(crate) fn load_mfg() {
     load_mfg_dll(&dll);
 }
 
-/// The same for `victory run` (what `scripts\play-foxhound.ps1` and the Steam program that runs
-/// it start): that launcher only puts the F1 menu's `VICTORY_MFG_UNLOCKER=1` into the
-/// environment and never named the DLL — that was `victory play`'s doing — so the mod was on in
-/// the settings and never loaded in a game started from the script. Loaded under the condition
-/// `victory play` uses (#955, #1089: with `VICTORY_FRAMEGEN=1`, the one thing it unlocks), and
-/// with that off it is left out and not fetched either; the reason is said in this window and in
-/// the start's log.
 pub(crate) fn load_mfg_from_menu() {
     let on = |k: &str| std::env::var(k).is_ok_and(|v| v.trim() == "1");
     if !on("VICTORY_MFG_UNLOCKER") {
         return;
     }
     if !on("VICTORY_FRAMEGEN") {
-        println!("MFG Unlocker is on but not loaded: this start has no DLSS frame generation (off, or");
-        println!("AMD's FSR 3 picked), the one thing it unlocks. A start with it on or ready loads it.");
+        println!("MFG Unlocker 已开启但本次未加载: 当前启动未启用 DLSS 帧生成 (已关闭或选择了 AMD FSR 3)。");
+        println!("启用 DLSS 帧生成后再启动即可自动加载该 MOD。");
         return;
     }
     if let Some(dll) = mfg_dll() {
@@ -916,9 +865,6 @@ pub(crate) fn load_mfg_from_menu() {
     }
 }
 
-/// Loads every mod DLL of `%LOCALAPPDATA%\victory\mods`, by name, after MFG Unlocker's own
-/// slot: mods that are not it, in their own place, each named in the log. A DLL that does not
-/// load says so and costs the run nothing.
 pub(crate) fn load_mods() {
     let Some(dir) = home().ok().map(|h| h.join("mods")) else {
         return;
@@ -935,8 +881,8 @@ pub(crate) fn load_mods() {
     for dll in dlls {
         let name = dll.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         match victory_hle::streamline::load_mod(&format!("mod {name} (victory\\mods)"), &dll) {
-            Ok(()) => println!("Mod {name} loaded ({}).", dll.display()),
-            Err(code) => println!("Mod {name} did not load (Windows error {code}): running without it."),
+            Ok(()) => println!("已加载 MOD {name} ({})。", dll.display()),
+            Err(code) => println!("MOD {name} 加载失败 (Windows 错误码 {code}): 将跳过并继续运行。"),
         }
     }
 }
@@ -1022,7 +968,7 @@ fn check_shader_model() -> Result<()> {
     // None: no device was made at all (Windows 10 22H2 with main.rs's D3D12SDKVersion and no
     // D3D12\ beside victory.exe), so there is no shader model to answer: fetch as below 6.6.
     let asked = shader_model();
-    let on = asked.as_ref().and_then(|(_, card)| card.as_deref()).map(|c| format!(" on {c}")).unwrap_or_default();
+    let on = asked.as_ref().and_then(|(_, card)| card.as_deref()).map(|c| format!(" (显卡: {c})")).unwrap_or_default();
     let found = asked.map(|(model, _)| model);
     let to = d3d12_dir()?;
     let had = to.join("D3D12Core.dll").is_file();
@@ -1033,24 +979,22 @@ fn check_shader_model() -> Result<()> {
     if !had {
         match found {
             Some(found) if found < needed => {
-                println!("This PC's Direct3D 12 runs shader model {}.{}{on}, and the game's translated shaders need 6.6.", found.0, found.1);
-                println!("Windows 10's own Direct3D 12 stops at 6.5; Microsoft's newer runtime (the D3D12 Agility SDK)");
-                println!("runs 6.6.");
+                println!("本机 Direct3D 12 当前仅支持着色器模型 {}.{}{on}，而翻译后的着色器需要 6.6。", found.0, found.1);
+                println!("Windows 10 自带 Direct3D 12 最高支持 6.5；微软新版运行时 (D3D12 Agility SDK) 支持 6.6。");
             }
             Some(_) => {
-                println!("This is Windows 10: its own Direct3D 12 refuses root signatures the game's translated shaders");
-                println!("need, and the game would close at the start. Microsoft's newer runtime (the D3D12 Agility SDK)");
-                println!("takes them.");
+                println!("检测到当前为 Windows 10: 系统自带 Direct3D 12 会拒绝翻译后着色器所需的根签名导致闪退，");
+                println!("需要微软新版运行时 (D3D12 Agility SDK) 来兼容。");
             }
             None => {
-                println!("No Direct3D 12 device could be made with this PC's own runtime, and the game's translated");
-                println!("shaders need shader model 6.6. Microsoft's newer runtime (the D3D12 Agility SDK) runs 6.6.");
+                println!("使用本机自带运行时无法创建 Direct3D 12 设备，且游戏着色器需要着色器模型 6.6。");
+                println!("微软新版运行时 (D3D12 Agility SDK) 可提供 6.6 支持。");
             }
         }
-        println!("It is Microsoft's own, under Microsoft's licence, from nuget.org (about 22 MB, once),");
-        println!("and goes into {}.", to.display());
+        println!("该运行时归微软所有 (受微软许可约束)，将从 nuget.org 下载 (约 22 MB，仅需一次)，");
+        println!("并保存到 {}。", to.display());
         let yes = if std::io::stdin().is_terminal() {
-            print!("Download it now? [Y/n] ");
+            print!("是否立即下载？[Y/n] ");
             let _ = std::io::stdout().flush();
             let mut answer = String::new();
             let _ = std::io::stdin().read_line(&mut answer);
@@ -1061,17 +1005,16 @@ fn check_shader_model() -> Result<()> {
         if yes {
             match fetch_d3d12(&to) {
                 Ok(()) => {
-                    // This process is yet to load Direct3D 12: it asks for the file now there.
                     crate::match_d3d12_core();
                     match shader_model().map(|(model, _)| model) {
                         Some(now) if now >= needed => {
-                            println!("Shader model {}.{} with Microsoft's runtime. Starting the game.", now.0, now.1);
+                            println!("微软新版运行时已就绪，支持着色器模型 {}.{}。正在启动游戏...", now.0, now.1);
                             return Ok(());
                         }
                         Some(now) => {
-                            println!("With Microsoft's runtime the GPU{on} still runs shader model {}.{}.", now.0, now.1);
+                            println!("加载微软新版运行时后，显卡{on} 仍仅报告着色器模型 {}.{}。", now.0, now.1);
                         }
-                        None => println!("With Microsoft's runtime still no Direct3D 12 device could be made."),
+                        None => println!("加载微软新版运行时后仍无法创建 Direct3D 12 设备。"),
                     }
                 }
                 Err(e) => println!("{e:#}"),
@@ -1079,45 +1022,35 @@ fn check_shader_model() -> Result<()> {
         }
     }
     if found.is_some_and(|found| found >= needed) {
-        println!("Starting with Windows 10's own Direct3D 12: the game may close at the start.");
-        println!("`victory get-d3d12` fetches Microsoft's newer runtime later.");
+        println!("将使用 Windows 10 自带 Direct3D 12 启动: 游戏可能在启动阶段闪退。");
+        println!("之后可运行 `victory get-d3d12` 下载微软新版运行时。");
         return Ok(());
     }
-    // No answer either way: the start goes on, as it always did, and the host's log says why.
     let Some(now) = shader_model().map(|(model, _)| model).or(found) else { return Ok(()) };
     if now >= needed {
         return Ok(());
     }
     anyhow::bail!(
-        "this PC's Direct3D 12 runs shader model {}.{}{on}, and the game needs 6.6: every shader would be \
-         refused and the game would close at once. {}",
+        "本机 Direct3D 12 仅支持着色器模型 {}.{}{on}，而游戏需要 6.6: 所有着色器都会被拒绝并导致立即闪退。{}",
         now.0,
         now.1,
         if to.join("D3D12Core.dll").is_file() {
             runtime_in_place_advice(crate::windows_build())
         } else {
-            "`victory get-d3d12` fetches Microsoft's newer runtime into D3D12 beside victory.exe; \
-             or use Windows 11"
+            "请运行 `victory get-d3d12` 将微软新版运行时下载到 victory.exe 旁的 D3D12 目录，或升级至 Windows 11"
                 .to_owned()
         }
     )
 }
 
-/// What to do when Microsoft's runtime is beside victory.exe and the card still runs below 6.6,
-/// on Windows `build`. Windows 10 loads that runtime only from version 1909 with its updates
-/// (build 18363.1350, or 19041.789 for 2004 and 20H2; Microsoft's "Getting started with the
-/// Agility SDK"), so there an older Windows is as likely as the driver: #1035 had the runtime
-/// fetched and still 6.5, on a card whose driver runs 6.8.
 fn runtime_in_place_advice(build: Option<u32>) -> String {
     match build {
         Some(build) if build < 22000 => format!(
-            "Microsoft's newer runtime is in place (D3D12 beside victory.exe), and this Windows 10 \
-             (build {build}) did not take it. Windows 10 loads it from version 1909 with its updates \
-             (build 18363.1350, or 19041.789 for 2004 and 20H2; 1809 and LTSC 2019 not at all): \
-             update Windows (Windows Update), or the graphics driver"
+            "微软新版运行时已放置在 victory.exe 旁的 D3D12 目录，但当前 Windows 10 (内部版本 {build}) 未加载它。\
+             Windows 10 需要 1909 及以上版本并安装更新 (18363.1350 或 19041.789；不支持 1809 和 LTSC 2019):\
+             请更新 Windows 系统或更新显卡驱动"
         ),
-        _ => "Microsoft's newer runtime is in place (D3D12 beside victory.exe), so it is the graphics \
-              driver: update it, or use Windows 11"
+        _ => "微软新版运行时已放置在 victory.exe 旁的 D3D12 目录，因此问题在于显卡驱动版本过旧: 请更新显卡驱动，或升级至 Windows 11"
             .to_owned(),
     }
 }
@@ -1170,14 +1103,13 @@ fn memory_warning(ram: u64, files: &[String]) -> Option<String> {
     if total_gb >= MEMORY_NEEDED_GB as f64 {
         return None;
     }
-    let file = if most_mb == 0 { "no page file".to_owned() } else { format!("a page file of at most {:.0} GB", most_mb as f64 / 1024.0) };
+    let file = if most_mb == 0 { "未启用虚拟内存 (页面文件)".to_owned() } else { format!("最大 {:.0} GB 虚拟内存", most_mb as f64 / 1024.0) };
     let needed_mb = (MEMORY_NEEDED_GB as f64 - ram_gb).ceil() * 1024.0;
     Some(format!(
-        "Windows can give programs at most {total_gb:.0} GB of memory on this PC: {ram_gb:.0} GB of RAM and {file}.\n\
-         While the game runs it can take about 48 GB; when Windows runs out, the game stops, often with \"Failed to allocate\".\n\
-         Fix: Start, type \"View advanced system settings\", then Performance: Settings, Advanced, Virtual memory: Change.\n\
-         Tick \"Automatically manage paging file size for all drives\" (or set a maximum of at least {needed_mb:.0} MB),\n\
-         then restart Windows."
+        "警告: 本机可分配总内存上限仅为 {total_gb:.0} GB ({ram_gb:.0} GB 物理内存 + {file})。\n\
+         游戏运行期间可能需要约 48 GB 提交内存；内存不足时游戏会闪退并提示 \"Failed to allocate\"。\n\
+         解决方法: 打开开始菜单搜索「查看高级系统设置」-> 性能「设置」-> 高级 -> 虚拟内存「更改」，\n\
+         勾选「自动管理所有驱动器的分页文件大小」(或手动将最大值设为至少 {needed_mb:.0} MB)，随后重启电脑。"
     ))
 }
 
@@ -1236,13 +1168,13 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         Some(exe) => exe.clone(),
         None => [here.join(GAME), PathBuf::from(GAME)].into_iter().find(|p| p.is_file()).with_context(|| {
             format!(
-                "no {GAME} beside this program ({}): put the program into your own dump's folder, \
-                 or name the title's executable (`victory play <path to {GAME}>`)",
+                "在程序所在目录 ({}) 未找到 {GAME}: 请将 victory.exe 放入游戏文件夹中与 {GAME} 同级，\
+                 或通过命令行指定路径 (`victory play <{GAME} 路径>`)",
                 here.display()
             )
         })?,
     };
-    anyhow::ensure!(exe.is_file(), "no {}", exe.display());
+    anyhow::ensure!(exe.is_file(), "未找到文件: {}", exe.display());
     let exe =
         std::fs::canonicalize(&exe).map_or(exe, |canonical| without_verbatim_prefix(&canonical));
 
@@ -1273,7 +1205,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         let file = home.join("bindings.ini");
         let _ = default_bindings(&file);
         if file.is_file() {
-            println!("mouse/keyboard on: keys and sensitivity in {}", file.display());
+            println!("键鼠模式已开启: 按键与灵敏度配置文件位于 {}", file.display());
             s.insert("VICTORY_MNK_BINDINGS".to_owned(), file.to_string_lossy().into_owned());
         }
     }
@@ -1319,16 +1251,10 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         if mfg_loaded(&s) {
             s.insert("VICTORY_MFG_UNLOCKER_DLL".to_owned(), dll.to_string_lossy().into_owned());
         } else {
-            println!("MFG Unlocker is on but not loaded: this start has no DLSS frame generation (off, or");
-            println!("AMD's FSR 3 picked), the one thing it unlocks. A start with it on or ready loads it.");
+            println!("MFG Unlocker 已开启但本次未加载: 当前启动未启用 DLSS 帧生成 (已关闭或选择了 AMD FSR 3)。");
+            println!("启用 DLSS 帧生成后再启动即可自动加载该 MOD。");
         }
     }
-    // The first start of this victory.exe (no mark for its bytes yet): every shader is made
-    // before the game runs (main.rs calls `preload`), so the driver has them all before the
-    // title's first frame instead of making them while the world loads.
-    // `--set VICTORY_WARMUP_RESTART=<seconds>`: the warm-up restart instead.
-    // Only with DLSS Frame Generation ready or on: its swap chain (Streamline's) is what held
-    // a first run at 14 fps (#515, #574); without it a first run plays at full speed.
     let warmup_mark = if !s.contains_key("VICTORY_WARMUP_RESTART")
         && s.get("VICTORY_FRAMEGEN").is_some_and(|v| v == "1")
     {
@@ -1337,8 +1263,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         None
     };
     if warmup_mark.is_some() {
-        println!("First start of this version of victory.exe: preloading shaders before the game starts.");
-        println!("This can take a while and is recorded once it succeeds.");
+        println!("新版本 victory.exe 首次启动: 将在启动游戏前自动预加载全部着色器。");
+        println!("这可能需要一些时间，成功后仅此一次、后续启动不会重复。");
     }
     // Where the menu saves, and how it starts the title again: with this start's options.
     s.insert("VICTORY_MENU_FILE".to_owned(), menu_file.to_string_lossy().into_owned());
@@ -1349,7 +1275,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let mods_line = if mods.is_empty() {
         String::new()
     } else {
-        println!("Beside this program, loaded in its place by Windows: {} (a mod, e.g. MFG Unlocker).", mods.join(", "));
+        println!("检测到程序旁存在代理 DLL (由 Windows 优先加载，例如 MFG Unlocker): {}。", mods.join(", "));
         format!("# beside victory.exe (mods, loaded instead of Windows' own): {}\n", mods.join(" "))
     };
     let note_lines: String = no_dlss_note.lines().map(|l| format!("# {l}\n")).collect();
@@ -1357,8 +1283,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         println!("{l}");
     }
     std::fs::write(&log, format!("# console={console} build=release switches: {}\n{mods_line}{note_lines}", line.join(" ")))
-        .with_context(|| format!("writing {}", log.display()))?;
-    println!("Log: {}", log.display());
+        .with_context(|| format!("写入日志文件 {} 失败", log.display()))?;
+    println!("日志文件: {}", log.display());
     s.insert("VICTORY_LOG_FILE".to_owned(), log.to_string_lossy().into_owned());
 
     let leftover = leftovers(std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()));
@@ -1405,9 +1331,9 @@ fn keep_ram() {
         (ok, if ok { 0 } else { GetLastError() })
     };
     if ok {
-        println!("Memory: at least {gb} GB of the game's memory is kept in RAM (VICTORY_KEEP_RAM_GB).");
+        println!("内存锁定: 已在物理内存中为游戏保留至少 {gb} GB (VICTORY_KEEP_RAM_GB)。");
     } else {
-        println!("Memory: Windows refused to keep {gb} GB in RAM (error {error}); running without it.");
+        println!("内存锁定: Windows 拒绝保留 {gb} GB 物理内存 (错误码 {error})，将在不锁定状态下运行。");
     }
 }
 
@@ -1475,7 +1401,7 @@ fn leftovers(names: impl Iterator<Item = String>) -> Vec<String> {
 /// the text stays until a key is pressed.
 pub(crate) fn hold_window() {
     if std::io::stdin().is_terminal() {
-        print!("Press Enter to close this window.");
+        print!("按回车键关闭此窗口...");
         let _ = std::io::stdout().flush();
         let _ = std::io::stdin().read_line(&mut String::new());
     }
@@ -1762,11 +1688,11 @@ mod tests {
         assert_eq!(note(&o, "", None), None);
         (o.series_s, o.framegen, o.dlss) = (true, Some(2), "performance".to_owned());
         let said = note(&o, "", None).unwrap();
-        assert!(said.contains("FRAME GEN OFF") && said.contains("SERIES S PICTURE"), "{said}");
+        assert!(said.contains("帧生成已关闭") && said.contains("Series S 渲染分辨率"), "{said}");
         assert_eq!(note(&o, "", Some(Path::new("x"))), None);
         // DLSS off chosen, at the game's own 720: only frame generation is lost
         let said = note(&o, "VICTORY_MENU_DLSS=off\r\nVICTORY_MENU_S_RES=720\r\n", Some(Path::new("x"))).unwrap();
-        assert!(said.contains("FRAME GEN OFF") && !said.contains("SERIES S PICTURE"), "{said}");
+        assert!(said.contains("帧生成已关闭") && !said.contains("Series S 渲染分辨率"), "{said}");
     }
 
     #[test]
@@ -1926,12 +1852,12 @@ VICTORY_MENU_S_RES=360
     fn the_runtime_in_place_advice_names_windows_10s_floor() {
         // Windows 10: its version is as likely as the driver (#1035).
         let ten = runtime_in_place_advice(Some(17763));
-        assert!(ten.contains("build 17763") && ten.contains("1909") && ten.contains("18363.1350"), "{ten}");
-        assert!(ten.contains("update Windows") && ten.contains("graphics driver"), "{ten}");
+        assert!(ten.contains("内部版本 17763") && ten.contains("1909") && ten.contains("18363.1350"), "{ten}");
+        assert!(ten.contains("更新 Windows") && ten.contains("显卡驱动"), "{ten}");
         // Windows 11, or the build unknown: the driver, as before.
         for build in [Some(22631), None] {
             let other = runtime_in_place_advice(build);
-            assert!(other.contains("so it is the graphics driver") && !other.contains("1909"), "{other}");
+            assert!(other.contains("显卡驱动版本过旧") && !other.contains("1909"), "{other}");
         }
     }
 
@@ -2040,9 +1966,9 @@ VICTORY_MENU_S_RES=360
         const GB: u64 = 1 << 30;
         let files = |f: &[&str]| f.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let warning = memory_warning(32 * GB, &files(&[r"C:\pagefile.sys 4096 8192"])).expect("40 GB in all");
-        assert!(warning.contains("at most 40 GB") && warning.contains("32 GB of RAM and a page file of at most 8 GB"), "{warning}");
-        assert!(warning.contains("at least 20480 MB"), "{warning}");
-        assert!(memory_warning(16 * GB, &[]).expect("16 GB in all").contains("no page file"));
+        assert!(warning.contains("仅为 40 GB") && warning.contains("32 GB 物理内存 + 最大 8 GB 虚拟内存"), "{warning}");
+        assert!(warning.contains("至少 20480 MB"), "{warning}");
+        assert!(memory_warning(16 * GB, &[]).expect("16 GB in all").contains("未启用虚拟内存"));
         assert_eq!(memory_warning(32 * GB, &files(&[r"C:\pagefile.sys 16384 20480"])), None, "52 GB");
         assert_eq!(memory_warning(64 * GB, &[]), None);
         assert_eq!(memory_warning(16 * GB, &files(&[r"?:\pagefile.sys"])), None);

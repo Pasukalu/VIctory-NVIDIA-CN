@@ -599,10 +599,11 @@ fn notice_of(f: &Facts, dlss_live: bool, fsr_live: bool) -> Vec<String> {
     }
     let mut lines = Vec::new();
     if !f.adapter.is_empty() {
-        // (Only what the picture's font draws: "Intel(R) Arc(TM)" and the like keep their letters.)
         let name: String = f.adapter.trim().chars().filter(|c| c.is_ascii_alphanumeric() || " .,:()/-+".contains(*c)).collect();
-        let mut gpu = format!("GPU: {}", name.to_ascii_uppercase());
-        gpu.truncate(52);
+        let mut gpu = format!("显卡: {name}");
+        if gpu.chars().count() > 54 {
+            gpu = gpu.chars().take(54).collect();
+        }
         lines.push(gpu);
     }
     // A card DLSS Frame Generation was asked of and did not run on.
@@ -613,68 +614,66 @@ fn notice_of(f: &Facts, dlss_live: bool, fsr_live: bool) -> Vec<String> {
     let unlocked_by_mod = f.mfg_loaded || (!f.adapter.is_empty() && !dlss_framegen_card(&f.adapter));
     if no_dlss_fg && !f.mfg_loaded {
         match f.no_dlss_fg.unwrap_or(NoDlssFg::Card) {
-            NoDlssFg::FilesMissing => lines.push("DLSS FRAME GEN: NVIDIA DLSS FILES NOT FOUND".into()),
+            NoDlssFg::FilesMissing => lines.push("DLSS 帧生成: 未找到 NVIDIA DLSS 文件".into()),
             NoDlssFg::HardwareSchedulingOff => {
-                lines.push("DLSS FRAME GEN: WINDOWS GPU SCHEDULING (HAGS) IS OFF".into());
-                lines.push("TURN ON IN SETTINGS > DISPLAY > GRAPHICS, RESTART PC".into());
+                lines.push("DLSS 帧生成: Windows 硬件加速 GPU 计划 (HAGS) 未开启".into());
+                lines.push("请在 设置 > 显示 > 图形 中开启并重启电脑".into());
             }
             NoDlssFg::DriverOutOfDate => {
-                lines.push("DLSS FRAME GEN: NVIDIA DRIVER IS OUT OF DATE".into());
-                lines.push("UPDATE YOUR NVIDIA GRAPHICS DRIVER FOR DLSS FG".into());
+                lines.push("DLSS 帧生成: NVIDIA 显卡驱动版本过旧".into());
+                lines.push("请更新 NVIDIA 显卡驱动以启用 DLSS 帧生成".into());
             }
-            NoDlssFg::OsOutOfDate => lines.push("DLSS FRAME GEN: WINDOWS VERSION IS OUT OF DATE".into()),
-            NoDlssFg::NeedsSubmissionLine => lines.push("DLSS FRAME GEN: NEEDS VICTORY_THIN=1 (SEE THE LOG)".into()),
+            NoDlssFg::OsOutOfDate => lines.push("DLSS 帧生成: Windows 系统版本过旧".into()),
+            NoDlssFg::NeedsSubmissionLine => lines.push("DLSS 帧生成: 需要开启 VICTORY_THIN=1 (详见日志)".into()),
             // A card that has it can still be refused for an OS or driver reason not named.
-            NoDlssFg::Card if dlss_framegen_card(&f.adapter) => lines.push("DLSS FRAME GEN: UNAVAILABLE (CHECK HAGS AND LOG)".into()),
-            NoDlssFg::Card => lines.push("DLSS FRAME GEN: NOT ON THIS CARD (RTX 40 AND UP)".into()),
-            NoDlssFg::Other(_) => lines.push("DLSS FRAME GEN: NOT AVAILABLE (SEE THE LOG)".into()),
+            NoDlssFg::Card if dlss_framegen_card(&f.adapter) => lines.push("DLSS 帧生成: 不可用 (请检查 HAGS 与日志)".into()),
+            NoDlssFg::Card => lines.push("DLSS 帧生成: 当前显卡不支持 (需 RTX 40 及以上)".into()),
+            NoDlssFg::Other(_) => lines.push("DLSS 帧生成: 不可用 (详见日志)".into()),
         }
     }
     if dlss_live && unlocked_by_mod {
-        // An RTX 20 or 30 with DLSS Frame Generation: a mod answers for the card; how many
-        // frames it gives, Streamline says.
-        lines.push("FRAME GEN: DLSS, UNLOCKED BY A MOD (F1 MENU: 2X-6X)".into());
-        lines.push("NVIDIA DOES NOT SUPPORT IT: IF IT FAILS, REMOVE IT".into());
+        lines.push("帧生成: DLSS (已由 MOD 解锁，F1 菜单可选 2X-6X)".into());
+        lines.push("NVIDIA 官方不支持此 MOD，如遇崩溃请关闭或移除".into());
     } else if dlss_live {
-        lines.push("FRAME GEN: DLSS, SUPPORTED HERE (F1 MENU: 2X-6X)".into());
+        lines.push("帧生成: DLSS 已就绪 (F1 菜单可选 2X-6X)".into());
         // FORCE 3X ON RTX 40 (F1): MFG Unlocker answers for the card past 2x.
         if std::env::var_os("VICTORY_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) {
-            lines.push("MORE THAN 2X: UNLOCKED BY MFG UNLOCKER (A MOD)".into());
+            lines.push("超过 2X 倍率: 已通过 MFG Unlocker (MOD) 解锁".into());
         } else {
-            lines.push("MORE THAN 2X NEEDS AN RTX 50 CARD".into());
+            lines.push("超过 2X 倍率需要 RTX 50 系列显卡".into());
         }
     } else if f.fsr_asked && fsr::ml_requested() {
         lines.push(if fsr::ml_active() {
-            "FRAME GEN: FSR 4 PROXY VERIFIED (EXPERIMENTAL)"
+            "帧生成: FSR 4 代理已验证 (实验性)"
         } else if fsr_live {
-            "FRAME GEN: FSR 4 REQUESTED (EXPERIMENTAL)"
+            "帧生成: 已请求 FSR 4 (实验性)"
         } else {
-            "FRAME GEN: FSR 4 UNAVAILABLE (SEE THE LOG)"
+            "帧生成: FSR 4 不可用 (详见日志)"
         }.into());
     } else if fsr_live {
         lines.push(if no_dlss_fg {
-            "USING AMD FSR 3 FRAME GEN INSTEAD: 2X AT MOST".into()
+            "已改用 AMD FSR 3 帧生成 (最高 2X)".into()
         } else {
-            "FRAME GEN: AMD FSR 3 (CHOSEN IN F1), 2X AT MOST".into()
+            "帧生成: AMD FSR 3 (F1 菜单已选)，最高 2X".into()
         });
-        lines.push("FSR 3 FRAME GEN NEEDS DLSS UPSCALING (ON)".into());
+        lines.push("FSR 3 帧生成需要保持 DLSS 超分开启".into());
     } else if f.fsr_needs_dlss {
-        lines.push("FRAME GEN OFF: FSR 3 NEEDS DLSS UPSCALING ON".into());
+        lines.push("帧生成已关闭: FSR 3 需要同时开启 DLSS 超分".into());
         lines.push(match f.no_dlss {
-            Some(NoDlss::FilesMissing) => "NVIDIA DLSS FILES NOT FOUND (VICTORY_STREAMLINE_DIR)",
-            Some(NoDlss::DriverOutOfDate) => "NVIDIA DRIVER IS TOO OLD FOR DLSS: UPDATE IT",
-            Some(NoDlss::OsOutOfDate) => "WINDOWS VERSION IS TOO OLD FOR DLSS",
-            Some(NoDlss::Card) => "THIS CARD HAS NO DLSS UPSCALING",
-            Some(NoDlss::Other(_)) => "DLSS UPSCALING DID NOT START (SEE THE LOG)",
-            _ => "DLSS UPSCALING IS OFF: TURN IT ON IN F1 > DLSS",
+            Some(NoDlss::FilesMissing) => "未找到 NVIDIA DLSS 文件 (VICTORY_STREAMLINE_DIR)",
+            Some(NoDlss::DriverOutOfDate) => "NVIDIA 驱动版本过旧，无法使用 DLSS，请更新驱动",
+            Some(NoDlss::OsOutOfDate) => "Windows 系统版本过旧，无法使用 DLSS",
+            Some(NoDlss::Card) => "当前显卡不支持 DLSS 超分",
+            Some(NoDlss::Other(_)) => "DLSS 超分启动失败 (详见日志)",
+            _ => "DLSS 超分已关闭: 请在 F1 菜单 > DLSS 中开启",
         }.into());
     } else if f.fsr_asked && !f.fsr_loaded {
-        lines.push("FRAME GEN OFF: AMD FSR 3 FILES NOT FOUND".into());
-        lines.push("(AMD FIDELITYFX DLLS, VICTORY_FIDELITYFX_DIR)".into());
+        lines.push("帧生成已关闭: 未找到 AMD FSR 3 文件".into());
+        lines.push("(需要 AMD FidelityFX DLL，见 VICTORY_FIDELITYFX_DIR)".into());
     } else if no_dlss_fg {
-        lines.push("F1 > FRAME GEN TYPE > FSR 3 GIVES 2X ON THIS CARD".into());
+        lines.push("可在 F1 > 帧生成类型 > FSR 3 开启 2X 帧生成".into());
     } else if f.dlss_fg_supported {
-        lines.push("FRAME GEN: DLSS DID NOT START (SEE THE LOG)".into());
+        lines.push("帧生成: DLSS 启动失败 (详见日志)".into());
     } else {
         return Vec::new();
     }
